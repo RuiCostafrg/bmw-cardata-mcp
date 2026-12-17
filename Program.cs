@@ -3,13 +3,13 @@ using ModelContextProtocol.Server;
 using System.Text.Json;
 
 using var stop = new CancellationTokenSource();
-Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
+if (args is ["connect", ..] or ["create-container", ..]) Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
 try
 {
     switch (args)
     {
         case ["demo"]: await Tools.Run(Demo); break;
-        case ["serve"]: await Tools.Run(Broker.Fetch); break;
+        case ["serve"]: await Tools.Run(new Broker().Fetch); break;
         case ["connect"] or ["connect", "--sensitive"] or ["create-container", _]:
             await Connect.Run(args, stop.Token);
             break;

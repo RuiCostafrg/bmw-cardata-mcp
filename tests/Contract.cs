@@ -1,0 +1,101 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+
+using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+var ct = stop.Token;
+var mock = new Mock();
+using var http = new HttpClient(mock);
+var clock = new Clock();
+var bmw = new Bmw(http, "synthetic", clock);
+await bmw.LoginAsync((url, code) => Check(url.Host == "customer.bmwgroup.com" && code == "123456"), ct);
+var vin = Session.Primary(await bmw.Request("vehicles/mappings", ct)).Single();
+Check(vin == Mock.Vin);
+var session = new Session(bmw, vin, false, clock);
+var live = new Session(bmw, vin, true, clock);
+var query = new Query("telemetry", "ABC1234567890");
+var filtered = await session.Read(query, ct);
+Check(filtered.Contains("travelledDistance") && !filtered.Contains("latitude"));
+Check(await session.Read(query, ct) == filtered && mock.Reads == 2);
+Check((await live.Read(query, ct)).Contains("latitude"));
+Check(!(await session.Read(new("vehicle"), ct)).Contains(vin));
+Check((await live.Read(new("containers"), ct)).Contains("ABC1234567890"));
+try { await session.Read(new("settings"), ct); throw new Exception(); } catch (Failure) { }
+clock.Offset = TimeSpan.FromHours(2);
+await live.Read(new("charging", From: "2026-01-01", To: "2026-01-03", Cursor: "a&b"), ct);
+Check(mock.Refreshed);
+var broker = new Broker(Guid.NewGuid().ToString());
+var listener = broker.Listen(session.Read, ct);
+try
+{
+    Check((await broker.Fetch(query, ct)).Contains("travelledDistance"));
+    try { await broker.Fetch(new("settings"), ct); throw new Exception(); }
+    catch (ModelContextProtocol.McpException e) { Check(e.Message.Contains("sensitive")); }
+}
+finally
+{
+    stop.Cancel();
+    try { await listener; } catch (OperationCanceledException) { }
+}
+Console.WriteLine("BMW simulated contract passed.");
+
+static void Check(bool ok)
+{
+    if (!ok) throw new Exception("Contract failed");
+}
+
+sealed class Clock : TimeProvider
+{
+    public TimeSpan Offset;
+    public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddDays(1) + Offset;
+}
+
+sealed class Mock : HttpMessageHandler
+{
+    public const string Vin = "WBA00000000000000";
+    public int Reads;
+    public bool Refreshed;
+    string challenge = "";
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+    {
+        var url = req.RequestUri!;
+        if (url.Scheme != "https") throw new Exception();
+        if (url.Host == "customer.bmwgroup.com")
+        {
+            var form = (await req.Content!.ReadAsStringAsync(ct)).Split('&').Select(x => x.Split('='))
+                .ToDictionary(x => x[0], x => WebUtility.UrlDecode(x[1]));
+            if (url.AbsolutePath.EndsWith("/device/code"))
+            {
+                if (form["scope"] != "authenticate_user openid cardata:api:read" || form["code_challenge_method"] != "S256") throw new Exception();
+                challenge = form["code_challenge"];
+                return Ok("""{"user_code":"123456","device_code":"device","verification_uri":"https://customer.bmwgroup.com/oneid/link","expires_in":300}""");
+            }
+            if (form["grant_type"] == "refresh_token")
+            {
+                if (form["refresh_token"] != "rotate") throw new Exception();
+                Refreshed = true;
+                return Ok("""{"access_token":"renewed","expires_in":3600}""");
+            }
+            var hash = SHA256.HashData(Encoding.ASCII.GetBytes(form["code_verifier"]));
+            if (challenge != System.Buffers.Text.Base64Url.EncodeToString(hash) || form["device_code"] != "device") throw new Exception();
+            return Ok("""{"access_token":"first","refresh_token":"rotate","expires_in":3600}""");
+        }
+        if (url.Host != "api-cardata.bmwgroup.com" || req.Headers.GetValues("x-version").Single() != "v1" ||
+            req.Headers.Authorization?.ToString() != (Refreshed ? "Bearer renewed" : "Bearer first")) throw new Exception();
+        Reads++;
+        return url.Segments.Last() switch
+        {
+            "mappings" => Ok("""[{"vin":"WBA00000000000000","mappingType":"PRIMARY"},{"vin":"WBA00000000000001","mappingType":"SECONDARY"}]"""),
+            "basicData" => Ok("""{"vin":"WBA00000000000000","brand":"BMW"}"""),
+            "containers" => Ok("""{"containers":[{"state":"ACTIVE","containerId":"ABC1234567890"}]}"""),
+            "telematicData" when url.Query == "?containerId=ABC1234567890" =>
+                Ok("""{"telematicData":{"vehicle.vehicle.travelledDistance":{"value":"123"},"latitude":{"value":"1"}}}"""),
+            "chargingHistory" when url.Query.EndsWith("nextToken=a%26b") => Ok("{}"),
+            _ => throw new Exception("Unexpected API call")
+        };
+    }
+
+    static HttpResponseMessage Ok(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
+}

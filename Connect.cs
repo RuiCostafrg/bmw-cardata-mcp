@@ -49,6 +49,6 @@ static class Connect
                 throw new Failure("Invalid selection.");
         }
         var session = new Session(bmw, vehicles[index - 1], args.Length == 2, TimeProvider.System);
-        await Broker.Listen(session.Read, ct);
+        await new Broker().Listen(session.Read, ct);
     }
 }

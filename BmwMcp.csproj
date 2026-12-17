@@ -10,6 +10,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
+    <InternalsVisibleTo Include="Contract" />
     <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
   </ItemGroup>
 

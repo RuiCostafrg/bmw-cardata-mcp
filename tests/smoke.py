@@ -29,18 +29,18 @@ try:
     tools = rpc("tools/list", {}, 2)["tools"]
     assert len(tools) == 7
     for tool in tools:
-        assert tool["annotations"]["readOnlyHint"]
-        assert not tool["annotations"]["destructiveHint"]
+        assert tool["annotations"].get("readOnlyHint", False)
+        assert not tool["annotations"].get("destructiveHint", True)
         section = tool["name"].removeprefix("bmw_")
         args = {"charging": {"from": "2026-01-01", "to": "2026-01-02"},
                 "telemetry": {"container": "ABC1234567890"}}.get(section, {})
         result = call(section, **args)
         assert json.loads(result["content"][0]["text"])["demo"], result
     for value in ("ABC", "../1234567890", "a" * 14):
-        assert call("telemetry", container=value)["isError"]
+        assert call("telemetry", container=value).get("isError", False)
     for start in ("2026-02-31", "2026-03-01", "2026-04-02"):
-        assert call("charging", **{"from": start, "to": "2026-03-01"})["isError"]
-    assert call("settings", cursor="x" * 4097)["isError"]
+        assert call("charging", **{"from": start, "to": "2026-03-01"}).get("isError", False)
+    assert call("settings", cursor="x" * 4097).get("isError", False)
 finally:
     process.stdin.close()
     assert process.wait(timeout=15) == 0

@@ -1,0 +1,46 @@
+"""Black-box MCP contract. Only synthetic vehicle data."""
+import json
+import subprocess
+import sys
+
+process = subprocess.Popen(sys.argv[1:] or ["dotnet", "bin/Debug/net10.0/bmw-mcp.dll", "demo"],
+                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+
+def rpc(method, params, number=None):
+    msg = dict(jsonrpc="2.0", method=method, params=params)
+    if number is not None:
+        msg["id"] = number
+    print(json.dumps(msg), file=process.stdin, flush=True)
+    if number is not None:
+        reply = json.loads(process.stdout.readline())
+        assert reply["id"] == number, reply
+        return reply["result"]
+
+
+def call(name, **args):
+    return rpc("tools/call", dict(name="bmw_" + name, arguments=args), 3)
+
+
+try:
+    rpc("initialize", dict(protocolVersion="2025-06-18", capabilities={},
+                           clientInfo=dict(name="smoke", version="1")), 1)
+    rpc("notifications/initialized", {})
+    tools = rpc("tools/list", {}, 2)["tools"]
+    assert len(tools) == 7
+    for tool in tools:
+        assert tool["annotations"]["readOnlyHint"]
+        assert not tool["annotations"]["destructiveHint"]
+        section = tool["name"].removeprefix("bmw_")
+        args = {"charging": {"from": "2026-01-01", "to": "2026-01-02"},
+                "telemetry": {"container": "ABC1234567890"}}.get(section, {})
+        result = call(section, **args)
+        assert json.loads(result["content"][0]["text"])["demo"], result
+    for value in ("ABC", "../1234567890", "a" * 14):
+        assert call("telemetry", container=value)["isError"]
+    for start in ("2026-02-31", "2026-03-01", "2026-04-02"):
+        assert call("charging", **{"from": start, "to": "2026-03-01"})["isError"]
+    assert call("settings", cursor="x" * 4097)["isError"]
+finally:
+    process.stdin.close()
+    assert process.wait(timeout=15) == 0

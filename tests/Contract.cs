@@ -22,6 +22,8 @@ Check(await session.Read(query, ct) == filtered && mock.Reads == 2);
 Check((await live.Read(query, ct)).Contains("latitude"));
 Check(!(await session.Read(new("vehicle"), ct)).Contains(vin));
 Check((await live.Read(new("containers"), ct)).Contains("ABC1234567890"));
+var created = await bmw.Request("containers", ct, ["vehicle.vehicle.travelledDistance"]);
+Check(created["containerId"]?.ToString() == "XYZ1234567890");
 try { await session.Read(new("settings"), ct); throw new Exception(); } catch (Failure) { }
 clock.Offset = TimeSpan.FromHours(2);
 await live.Read(new("charging", From: "2026-01-01", To: "2026-01-03", Cursor: "a&b"), ct);
@@ -105,6 +107,17 @@ sealed class Mock : HttpMessageHandler
         }
         if (url.Host != "api-cardata.bmwgroup.com" || req.Headers.GetValues("x-version").Single() != "v1" ||
             req.Headers.Authorization?.ToString() != (Refreshed ? "Bearer renewed" : "Bearer first")) throw new Exception();
+        if (req.Method == HttpMethod.Post && url.AbsolutePath == "/customers/containers")
+        {
+            var body = JsonNode.Parse(await req.Content!.ReadAsStringAsync(ct))!;
+            if (body["technicalDescriptors"]![0]?.ToString() != "vehicle.vehicle.travelledDistance")
+                throw new Exception("Missing mileage descriptor");
+            return new HttpResponseMessage(HttpStatusCode.Created)
+            {
+                Content = new StringContent("""{"containerId":"XYZ1234567890"}""")
+            };
+        }
+        if (req.Method != HttpMethod.Get) throw new Exception("Unexpected write");
         Reads++;
         return url.Segments.Last() switch
         {

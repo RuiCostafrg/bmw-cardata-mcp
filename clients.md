@@ -50,3 +50,17 @@ committing it. Never add BMW credentials to the command or environment.
 If OpenCode ignores a project config in an untrusted directory, first review
 its contents. For a trusted config you can explicitly select the path with
 `OPENCODE_CONFIG="$PWD/opencode.json" opencode mcp list`.
+
+## Ubuntu under Termux
+
+Use the same Ubuntu installation and default virtual root login for both processes.
+Non-root PRoot logins are untested. For one-step verification run `./bmw-mcp verify`
+with Python 3 installed. It keeps the session open after the live check. Restart
+both after upgrading from the original pipe name. Leave `./bmw-mcp connect`
+running in the foreground. In a separate shell, `python3 tests/smoke.py --live`
+checks access without displaying vehicle data.
+
+Under PRoot, virtual root can represent different Android users. The broker
+checks the kernel user ID at both ends of the connection. Processes that share
+your Termux app user and can reach the socket can query the active session.
+Only run trusted software while connected.

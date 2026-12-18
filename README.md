@@ -2,7 +2,8 @@
 
 Ask about a BMW from Codex, Claude Code, Pi or OpenCode. One interactive .NET 10
 process holds the BMW session. Read-only MCP tools connect to it locally.
-Independent project. Live vehicle validation is pending.
+Independent project. Device login, vehicle lookup, container creation and
+odometer retrieval have been tested with a live BMW account.
 
 ## Try it without BMW
 
@@ -25,6 +26,7 @@ an MCP client on stdin.
    [BMW registration guide](https://bmw-cardata.bmwgroup.com/customer/public/api-documentation)
    to create a client and subscribe to **CarData API** before device authorization.
    Streaming is optional and unused here.
+   On Termux, `./bmw-mcp verify` combines steps 2 and 3 with a live test. It uses Python 3, makes up to three reads after vehicle selection and prints counts without vehicle values.
 2. In a private terminal run `./bmw-mcp connect`. Paste the client
    UUID at the hidden prompt. Visit the displayed BMW URL and enter the code
    there. Select the vehicle if prompted. Leave the terminal open.
@@ -32,12 +34,13 @@ an MCP client on stdin.
    active telemetry containers.” Then ask “Using my first container, what are
    the charge level, range and mileage? Include each reading’s timestamp.”
    For a privacy-preserving check run `python3 tests/smoke.py --live` from the repository root. This spends up to three reads and prints counts only.
-4. If there are no suitable containers, stop the session and review
+4. If there are no suitable containers, open another terminal and review
    [descriptors.txt](descriptors.txt). Run
    `./bmw-mcp create-container descriptors.txt` once. This separate,
    interactive command creates a persistent BMW container after confirmation.
    BMW allows ten containers. It never deletes or changes existing ones.
-   Reconnect after creation. You can use a smaller file with one technical
+   Use the returned ID immediately with `bmw_telemetry`. An existing session
+   can cache the old container list for ten minutes. You can use a smaller file with one technical
    descriptor per line if BMW rejects a field or you want narrower access.
 5. Press Ctrl+C to stop the session. Restarting requires device authorization.
    Unsubscribe the client at BMW to revoke service access.

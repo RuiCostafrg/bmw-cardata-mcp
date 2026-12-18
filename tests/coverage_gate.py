@@ -2,7 +2,7 @@
 import xml.etree.ElementTree as ET
 
 classes = ET.parse("coverage.xml").findall(".//class")
-for source in ("Program.cs", "Session.cs", "Bmw.cs", "Broker.cs"):
+for source in ("Program.cs", "Session.cs", "Bmw.cs", "Broker.cs", "PipeIdentity.cs"):
     lines = {}
     for cls in classes:
         if cls.get("filename", "").split("/")[-1] == source:

@@ -34,8 +34,12 @@ static class Connect
         await bmw.LoginAsync((url, code) => Console.Error.WriteLine($"Open {url.AbsoluteUri} and enter {code} privately."), ct);
         if (fields != null)
         {
-            await bmw.Request("containers", ct, fields);
-            Console.Error.WriteLine("Created. Use bmw_containers to list active IDs.");
+            var created = await bmw.Request("containers", ct, fields);
+            var container = created["containerId"]?.ToString();
+            if (container is { Length: 13 } && container.All(char.IsAsciiLetterOrDigit))
+                Console.Error.WriteLine($"Created container {container}. Use it immediately with bmw_telemetry.");
+            else
+                Console.Error.WriteLine("Created. Use bmw_containers to list active IDs.");
             return;
         }
         var vehicles = Session.Primary(await bmw.Request("vehicles/mappings", ct)).Distinct().ToArray();

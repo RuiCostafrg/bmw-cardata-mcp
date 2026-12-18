@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -21,11 +22,33 @@ Check(await session.Read(query, ct) == filtered && mock.Reads == 2);
 Check((await live.Read(query, ct)).Contains("latitude"));
 Check(!(await session.Read(new("vehicle"), ct)).Contains(vin));
 Check((await live.Read(new("containers"), ct)).Contains("ABC1234567890"));
+var created = await bmw.Request("containers", ct, ["vehicle.vehicle.travelledDistance"]);
+Check(created["containerId"]?.ToString() == "XYZ1234567890");
 try { await session.Read(new("settings"), ct); throw new Exception(); } catch (Failure) { }
 clock.Offset = TimeSpan.FromHours(2);
 await live.Read(new("charging", From: "2026-01-01", To: "2026-01-03", Cursor: "a&b"), ct);
 Check(mock.Refreshed);
-var broker = new Broker(Guid.NewGuid().ToString());
+// A longer name is silently remapped per PRoot instance, breaking cross-session reads.
+Check(Encoding.UTF8.GetByteCount("/data/data/com.termux/files/usr/var/lib/proot-distro/containers/ubuntu/rootfs/tmp/CoreFxPipe_" + Broker.DefaultName) < 108);
+Check(PipeIdentity.Matches(12345, 12345, () => throw new Exception()));
+Check(PipeIdentity.Matches(12345, 0, () => 12345));
+Check(!PipeIdentity.Matches(12345, 0, () => 12346));
+Check(!PipeIdentity.Matches(12345, 0, () => null));
+Check(!PipeIdentity.Matches(12345, 12346, () => 12345));
+if (OperatingSystem.IsLinux())
+{
+    var own = PipeIdentity.TryKernelUid("self") ?? throw new Exception("Kernel UID unavailable");
+    Check(PipeIdentity.TryKernelUid("missing-process") == null);
+    var name = Guid.NewGuid().ToString("N")[..10];
+    using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+        PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance);
+    using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+    await Task.WhenAll(server.WaitForConnectionAsync(ct), client.ConnectAsync(ct));
+    Check(PipeIdentity.AllowsLinuxPeer(client, own));
+    Check(PipeIdentity.AllowsLinuxPeer(server, own));
+    Check(!PipeIdentity.AllowsLinuxPeer(server, own + 1));
+}
+var broker = new Broker(Guid.NewGuid().ToString("N")[..10]);
 var listener = broker.Listen(session.Read, ct);
 try
 {
@@ -84,6 +107,17 @@ sealed class Mock : HttpMessageHandler
         }
         if (url.Host != "api-cardata.bmwgroup.com" || req.Headers.GetValues("x-version").Single() != "v1" ||
             req.Headers.Authorization?.ToString() != (Refreshed ? "Bearer renewed" : "Bearer first")) throw new Exception();
+        if (req.Method == HttpMethod.Post && url.AbsolutePath == "/customers/containers")
+        {
+            var body = JsonNode.Parse(await req.Content!.ReadAsStringAsync(ct))!;
+            if (body["technicalDescriptors"]![0]?.ToString() != "vehicle.vehicle.travelledDistance")
+                throw new Exception("Missing mileage descriptor");
+            return new HttpResponseMessage(HttpStatusCode.Created)
+            {
+                Content = new StringContent("""{"containerId":"XYZ1234567890"}""")
+            };
+        }
+        if (req.Method != HttpMethod.Get) throw new Exception("Unexpected write");
         Reads++;
         return url.Segments.Last() switch
         {

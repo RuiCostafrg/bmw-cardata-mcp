@@ -1,0 +1,69 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '15 6 * * 1'
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    name: ${{ matrix.job }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {job: 'test (10)', sdk: '10', os: ubuntu-latest}
+          - {job: 'test (11)', sdk: '11', os: ubuntu-latest}
+          - {job: 'platform-behavior (macos-latest)', sdk: '10', os: macos-latest}
+          - {job: 'platform-behavior (windows-latest)', sdk: '10', os: windows-latest}
+          - {job: audit, sdk: '10', os: ubuntu-latest}
+          - {job: coverage, sdk: '10', os: ubuntu-latest}
+          - {job: mutants, sdk: '10', os: ubuntu-latest}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: |
+            10.0.x
+            ${{ matrix.sdk }}.0.x
+      - run: |
+          echo '{"sdk":{"version":"${{ matrix.sdk }}.0.100","rollForward":"latestFeature"}}' > global.json
+          dotnet restore --locked-mode -p:NuGetAuditMode=all -warnaserror
+          dotnet build --no-restore -warnaserror
+      - if: matrix.job == 'mutants'
+        run: python3 tests/mutate.py
+      - if: matrix.job == 'coverage'
+        run: |
+          dotnet tool install --tool-path ./bin/tools dotnet-coverage --version 18.12.0
+          ./bin/tools/dotnet-coverage collect -f cobertura -o coverage.xml "python3 tests/smoke.py"
+          python3 -c 'import xml.etree.ElementTree as ET; assert int(ET.parse("coverage.xml").getroot().get("lines-covered")) > 0'
+      - if: matrix.job != 'coverage' && matrix.job != 'mutants' && matrix.job != 'audit'
+        run: python3 tests/smoke.py
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            -o "$RUNNER_TEMP/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: actionlint

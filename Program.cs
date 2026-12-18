@@ -1,0 +1,71 @@
+using ModelContextProtocol;
+using ModelContextProtocol.Server;
+using System.Text.Json;
+
+if (args is not ["demo"])
+{
+    Console.Error.WriteLine("Usage: bmw-mcp demo");
+    return 2;
+}
+
+await Tools.Run(Demo);
+return 0;
+
+static Task<string> Demo(Query query, CancellationToken token)
+{
+    query.Validate();
+    return Task.FromResult(JsonSerializer.Serialize(new
+    {
+        demo = true,
+        section = query.Section,
+        example = query.Section == "telemetry" ? "vehicle.vehicleStatus.mileage = 12345 km" : "Synthetic BMW"
+    }));
+}
+
+record Query(string Section, string? Container = null, string? From = null, string? To = null, string? Cursor = null)
+{
+    public void Validate()
+    {
+        if (Section is not ("vehicle" or "containers" or "telemetry" or "tyres" or "charging" or "settings" or "image"))
+            throw new McpException("Unknown section.");
+        if (Section == "telemetry" && (Container is not { Length: 13 } || !Container.All(char.IsAsciiLetterOrDigit)))
+            throw new McpException("Choose a container ID from bmw_containers.");
+        if (Section == "charging" && (!Date(From, out var start) || !Date(To, out var end) || start >= end))
+            throw new McpException("Use increasing UTC dates in YYYY-MM-DD format.");
+        if (Cursor != null && System.Text.Encoding.UTF8.GetByteCount(Cursor) > 4096)
+            throw new McpException("Invalid cursor.");
+    }
+
+    static bool Date(string? value, out DateOnly date) =>
+        DateOnly.TryParseExact(value, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out date);
+}
+
+static class Tools
+{
+    public static async Task Run(Func<Query, CancellationToken, Task<string>> read)
+    {
+        static McpServerTool Tool(string name, string description, Delegate call) =>
+            McpServerTool.Create(call, new() { Name = "bmw_" + name, Description = description,
+                ReadOnly = true, Destructive = false, OpenWorld = true });
+
+        var options = new McpServerOptions
+        {
+            ServerInfo = new() { Name = "bmw-cardata", Version = "0.1.0" },
+            ToolCollection = [
+                Tool("vehicle", "Selected BMW specifications and equipment.", (CancellationToken ct) => read(new("vehicle"), ct)),
+                Tool("containers", "List active telemetry container IDs.", (CancellationToken ct) => read(new("containers"), ct)),
+                Tool("telemetry", "Latest reported values with BMW timestamps for a container ID.",
+                    (string container, CancellationToken ct) => read(new("telemetry", container), ct)),
+                Tool("tyres", "Smart maintenance tyre diagnosis.", (CancellationToken ct) => read(new("tyres"), ct)),
+                Tool("charging", "Charging history between UTC midnights (YYYY-MM-DD). Sensitive. Pass nextToken as cursor.",
+                    (string from, string to, CancellationToken ct, string? cursor = null) => read(new("charging", null, from, to, cursor), ct)),
+                Tool("settings", "Location-based charging settings. Sensitive. Pass nextToken as cursor.",
+                    (CancellationToken ct, string? cursor = null) => read(new("settings", Cursor: cursor), ct)),
+                Tool("image", "BMW vehicle image as base64.", (CancellationToken ct) => read(new("image"), ct))
+            ]
+        };
+        await using var server = McpServer.Create(new StdioServerTransport(options), options);
+        await server.RunAsync();
+    }
+}

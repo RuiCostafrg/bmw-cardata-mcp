@@ -53,7 +53,9 @@ its contents. For a trusted config you can explicitly select the path with
 
 ## Ubuntu under Termux
 
-Use the same Ubuntu installation for the terminal and MCP clients. Restart
+Use the same Ubuntu installation and default virtual root login for both processes.
+Non-root PRoot logins are untested. For one-step verification run `./bmw-mcp verify`
+with Python 3 installed. It keeps the session open after the live check. Restart
 both after upgrading from the original pipe name. Leave `./bmw-mcp connect`
 running in the foreground. In a separate shell, `python3 tests/smoke.py --live`
 checks access without displaying vehicle data.

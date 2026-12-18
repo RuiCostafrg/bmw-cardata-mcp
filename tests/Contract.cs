@@ -1,3 +1,4 @@
+using System.IO.Pipes;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -26,12 +27,25 @@ clock.Offset = TimeSpan.FromHours(2);
 await live.Read(new("charging", From: "2026-01-01", To: "2026-01-03", Cursor: "a&b"), ct);
 Check(mock.Refreshed);
 // A longer name is silently remapped per PRoot instance, breaking cross-session reads.
-Check(Encoding.UTF8.GetByteCount(new string('x', 81) + "/CoreFxPipe_" + Broker.DefaultName) < 108);
+Check(Encoding.UTF8.GetByteCount("/data/data/com.termux/files/usr/var/lib/proot-distro/containers/ubuntu/rootfs/tmp/CoreFxPipe_" + Broker.DefaultName) < 108);
 Check(PipeIdentity.Matches(12345, 12345, () => throw new Exception()));
 Check(PipeIdentity.Matches(12345, 0, () => 12345));
 Check(!PipeIdentity.Matches(12345, 0, () => 12346));
-Check(!PipeIdentity.Matches(12345, 0, () => throw new IOException()));
+Check(!PipeIdentity.Matches(12345, 0, () => null));
 Check(!PipeIdentity.Matches(12345, 12346, () => 12345));
+if (OperatingSystem.IsLinux())
+{
+    var own = PipeIdentity.TryKernelUid("self") ?? throw new Exception("Kernel UID unavailable");
+    Check(PipeIdentity.TryKernelUid("missing-process") == null);
+    var name = Guid.NewGuid().ToString("N")[..10];
+    using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+        PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance);
+    using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+    await Task.WhenAll(server.WaitForConnectionAsync(ct), client.ConnectAsync(ct));
+    Check(PipeIdentity.AllowsLinuxPeer(client, own));
+    Check(PipeIdentity.AllowsLinuxPeer(server, own));
+    Check(!PipeIdentity.AllowsLinuxPeer(server, own + 1));
+}
 var broker = new Broker(Guid.NewGuid().ToString("N")[..10]);
 var listener = broker.Listen(session.Read, ct);
 try

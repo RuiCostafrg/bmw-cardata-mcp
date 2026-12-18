@@ -12,37 +12,43 @@ static class PipeIdentity
 
     static uint? DetectMappedRoot()
     {
-        if (!OperatingSystem.IsLinux() || !Directory.Exists("/data/data/com.termux/files/usr") || geteuid() != 0) return null;
-        var uid = KernelUid("self");
+        if (!OperatingSystem.IsLinux() || geteuid() != 0) return null;
+        var uid = TryKernelUid("self");
         return uid == 0 ? null : uid;
     }
 
-    static uint KernelUid(string pid)
+    internal static uint? TryKernelUid(string pid)
     {
-        var line = File.ReadLines($"/proc/{pid}/status").First(l => l.StartsWith("Uid:", StringComparison.Ordinal));
-        return uint.Parse(line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[2]);
+        try
+        {
+            var fields = File.ReadLines($"/proc/{pid}/status")
+                .FirstOrDefault(l => l.StartsWith("Uid:", StringComparison.Ordinal))?
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            return fields is { Length: >= 3 } && uint.TryParse(fields[2], out var uid) ? uid : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
     public static bool Allows(PipeStream pipe)
     {
-        if (HostUid is not uint own) return true; // CurrentUserOnly enforced by .NET.
+        return HostUid is not uint own || AllowsLinuxPeer(pipe, own);
+    }
+
+    internal static bool AllowsLinuxPeer(PipeStream pipe, uint own)
+    {
         const int SolSocket = 1, SoPeerCred = 17;
         uint length = (uint)Marshal.SizeOf<Credentials>();
         if (getsockopt(pipe.SafePipeHandle, SolSocket, SoPeerCred, out var peer, ref length) != 0 ||
             length != Marshal.SizeOf<Credentials>() || peer.Pid <= 0) return false;
-        return Matches(own, peer.Uid, () => KernelUid(peer.Pid.ToString()));
+        return Matches(own, peer.Uid, () => TryKernelUid(peer.Pid.ToString()));
     }
 
-    internal static bool Matches(uint own, uint reported, Func<uint> lookup)
+    internal static bool Matches(uint own, uint reported, Func<uint?> lookup)
     {
         if (reported == own) return true;
         if (reported != 0) return false;
         // Never accept a virtual root identity without verifying the actual peer.
-        try { return lookup() == own; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException)
-        {
-            return false;
-        }
+        return lookup() == own;
     }
 
     [StructLayout(LayoutKind.Sequential)]

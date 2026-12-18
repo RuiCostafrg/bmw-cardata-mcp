@@ -34,6 +34,7 @@ sealed class Broker(string name = Broker.DefaultName)
     public async Task Listen(Func<Query, CancellationToken, Task<string>> read, CancellationToken ct)
     {
         using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeIdentity.Options | PipeOptions.FirstPipeInstance);
+        if (Console.IsOutputRedirected) Console.WriteLine("ready");
         Console.Error.WriteLine("Local session ready. Same-user applications can read it. Ctrl+C ends access.");
         while (!ct.IsCancellationRequested)
         {

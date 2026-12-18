@@ -1,0 +1,121 @@
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+
+sealed class Failure(string message) : Exception(message);
+
+// Only the interactive broker owns this object. Calls are serialized by the pipe listener.
+sealed class Bmw(HttpClient http, string client, TimeProvider clock)
+{
+    const string Login = "https://customer.bmwgroup.com/gcdm/oauth/";
+    const string Api = "https://api-cardata.bmwgroup.com/customers/";
+    string access = "", refresh = "";
+    DateTimeOffset expires;
+    DateTime day;
+    int requests;
+
+    static string Encode(byte[] data) => Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    async Task<JsonNode> Form(string endpoint, Dictionary<string, string> fields, CancellationToken ct)
+    {
+        fields.Add("client_id", client);
+        using var request = new HttpRequestMessage(HttpMethod.Post, Login + endpoint)
+        {
+            Content = new FormUrlEncodedContent(fields)
+        };
+        request.Headers.Accept.ParseAdd("application/json");
+        using var response = await http.SendAsync(request, ct);
+        if ((int)response.StatusCode >= 500)
+            throw new Failure("BMW authorization service unavailable. Try later.");
+        JsonNode? body;
+        try { body = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)); }
+        catch (System.Text.Json.JsonException) { throw new Failure("Invalid BMW authorization response."); }
+        if (body is not JsonObject) throw new Failure("Missing BMW authorization response.");
+        if (!response.IsSuccessStatusCode && body["error"] is null)
+            throw new Failure("BMW rejected authorization. Check the client and API subscription.");
+        return body;
+    }
+
+    public async Task LoginAsync(Action<Uri, string> prompt, CancellationToken ct)
+    {
+        var verifier = Encode(RandomNumberGenerator.GetBytes(64));
+        var device = await Form("device/code", new()
+        {
+            ["scope"] = "authenticate_user openid cardata:api:read",
+            ["response_type"] = "device_code",
+            ["code_challenge"] = Encode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))),
+            ["code_challenge_method"] = "S256"
+        }, ct);
+        if (device["error"] != null) throw new Failure("Check your CarData API subscription and client ID.");
+        var uri = new Uri(device["verification_uri"]!.ToString());
+        var code = device["user_code"]!.ToString();
+        if (uri.Scheme != "https" || !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
+            !(uri.Host.EndsWith(".bmwgroup.com", StringComparison.OrdinalIgnoreCase) ||
+              uri.Host.EndsWith(".bmw.com", StringComparison.OrdinalIgnoreCase)) ||
+            code.Length is < 1 or > 32 || !code.All(c => char.IsAsciiLetterOrDigit(c) || c == '-'))
+            throw new Failure("Unexpected verification URL or code.");
+        var deadline = clock.GetUtcNow().AddSeconds((int)device["expires_in"]!);
+        var seconds = Math.Max(5, (int?)device["interval"] ?? 5);
+        prompt(uri, code);
+        while (clock.GetUtcNow().AddSeconds(seconds) < deadline)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(seconds), clock, ct);
+            var result = await Form("token", new()
+            {
+                ["device_code"] = device["device_code"]!.ToString(),
+                ["code_verifier"] = verifier,
+                ["grant_type"] = "urn:ietf:params:oauth:grant-type:device_code"
+            }, ct);
+            switch (result["error"]?.ToString())
+            {
+                case "authorization_pending": continue;
+                case "slow_down": seconds += 5; continue;
+                case null: Accept(result); return;
+                default: throw new Failure("BMW authorization declined or expired.");
+            }
+        }
+        throw new Failure("Device code expired. Start connect again.");
+    }
+
+    void Accept(JsonNode result)
+    {
+        if (result["error"] != null || string.IsNullOrEmpty(result["access_token"]?.ToString()) ||
+            !int.TryParse(result["expires_in"]?.ToString(), out int lifetime) || lifetime <= 90)
+        {
+            access = refresh = "";
+            throw new Failure("Start connect again to renew BMW access.");
+        }
+        access = result["access_token"]!.ToString();
+        refresh = result["refresh_token"]?.ToString() ?? refresh;
+        expires = clock.GetUtcNow().AddSeconds(lifetime - 90);
+    }
+
+    public async Task<JsonNode> Request(string path, CancellationToken ct, string[]? create = null)
+    {
+        var today = clock.GetUtcNow().UtcDateTime.Date;
+        if (today != day) { day = today; requests = 0; }
+        if (requests >= 50) throw new Failure("Daily BMW quota reached. Try after midnight UTC.");
+        if (clock.GetUtcNow() >= expires)
+        {
+            if (refresh.Length == 0) throw new Failure("Reconnect to BMW.");
+            Accept(await Form("token", new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh }, ct));
+        }
+
+        using var request = new HttpRequestMessage(create == null ? HttpMethod.Get : HttpMethod.Post, Api + path);
+        if (create != null)
+            request.Content = JsonContent.Create(new { name = "CarData MCP", purpose = "Personal vehicle data", technicalDescriptors = create });
+        request.Headers.Authorization = new("Bearer", access);
+        request.Headers.Add("x-version", "v1");
+        bool image = path.EndsWith("/image", StringComparison.Ordinal);
+        request.Headers.Accept.ParseAdd(image ? "*/*" : "application/json");
+        requests++;
+        using var response = await http.SendAsync(request, ct);
+        if ((int)response.StatusCode == 429) requests = 50;
+        if (!response.IsSuccessStatusCode)
+            throw new Failure($"BMW returned HTTP {(int)response.StatusCode}. Check permission, quota and data availability.");
+        if (image)
+            return new JsonObject { ["base64"] = Convert.ToBase64String(await response.Content.ReadAsByteArrayAsync(ct)) };
+        return JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)) ?? throw new Failure("No BMW data.");
+    }
+}

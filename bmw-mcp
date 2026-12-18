@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ ! -f "$root/bin/local/bmw-mcp.dll" ]; then
+    echo "Publish the project to bin/local first (see README.md)." >&2
+    exit 1
+fi
+# Some Android PRoot processes cannot reserve the default .NET GC address range.
+case "$(uname -r)" in
+    *PRoot*|*proot*) export DOTNET_GCHeapHardLimit="${DOTNET_GCHeapHardLimit:-40000000}" ;;
+esac
+exec dotnet "$root/bin/local/bmw-mcp.dll" "$@"

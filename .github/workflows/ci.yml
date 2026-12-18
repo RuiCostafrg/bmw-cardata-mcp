@@ -47,10 +47,15 @@ jobs:
       - if: matrix.job == 'coverage'
         run: |
           dotnet tool install --tool-path ./bin/tools dotnet-coverage --version 18.12.0
-          ./bin/tools/dotnet-coverage collect -f cobertura -o coverage.xml "python3 tests/smoke.py"
-          python3 -c 'import xml.etree.ElementTree as ET; assert int(ET.parse("coverage.xml").getroot().get("lines-covered")) > 0'
+          dotnet restore tests/Contract.csproj --locked-mode -warnaserror
+          dotnet build tests/Contract.csproj --no-restore -warnaserror
+          ./bin/tools/dotnet-coverage collect -f cobertura -o coverage.xml "bash tests/coverage.sh"
+          python3 tests/coverage_gate.py
       - if: matrix.job != 'coverage' && matrix.job != 'mutants' && matrix.job != 'audit'
-        run: python3 tests/smoke.py
+        run: |
+          python3 tests/smoke.py
+          dotnet restore tests/Contract.csproj --locked-mode -warnaserror
+          dotnet run --project tests/Contract.csproj --no-restore
   workflows:
     runs-on: ubuntu-latest
     timeout-minutes: 10

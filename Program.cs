@@ -2,14 +2,23 @@ using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using System.Text.Json;
 
-if (args is not ["demo"])
+try
 {
-    Console.Error.WriteLine("Usage: bmw-mcp demo");
-    return 2;
+    switch (args)
+    {
+        case ["demo"]: await Tools.Run(Demo); break;
+        case ["serve"]: await Tools.Run(new Broker().Fetch); break;
+        case ["connect"] or ["connect", "--sensitive"] or ["create-container", _]:
+            await Connect.Run(args, CancellationToken.None);
+            break;
+        default:
+            Console.Error.WriteLine("Usage: bmw-mcp demo | serve | connect [--sensitive] | create-container FILE");
+            return 2;
+    }
+    return 0;
 }
-
-await Tools.Run(Demo);
-return 0;
+catch (Failure e) { Console.Error.WriteLine(e.Message); return 1; }
+catch (Exception) { Console.Error.WriteLine("Session failed. Check connectivity, BMW response and existing local sessions."); return 1; }
 
 static Task<string> Demo(Query query, CancellationToken token)
 {
@@ -18,7 +27,7 @@ static Task<string> Demo(Query query, CancellationToken token)
     {
         demo = true,
         section = query.Section,
-        example = query.Section == "telemetry" ? "vehicle.vehicleStatus.mileage = 12345 km" : "Synthetic BMW"
+        example = query.Section == "telemetry" ? "vehicle.vehicle.travelledDistance = 12345 km" : "Synthetic BMW"
     }));
 }
 

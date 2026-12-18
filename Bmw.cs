@@ -6,12 +6,48 @@ using System.Text.Json.Nodes;
 sealed class Failure(string message) : Exception(message);
 
 // Only the interactive broker owns this object. Calls are serialized by the pipe listener.
-sealed class Bmw(HttpClient http, string client, TimeProvider clock)
+sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vault = null)
 {
     const string Login = "https://customer.bmwgroup.com/gcdm/oauth/";
     const string Api = "https://api-cardata.bmwgroup.com/customers/";
     string access = "", refresh = "";
-    DateTimeOffset expires;
+    DateTimeOffset expires, nextRenewal;
+    readonly SemaphoreSlim tokenLock = new(1, 1);
+
+    public void Restore(string savedRefresh) => refresh = savedRefresh;
+
+    async Task EnsureAccess(bool maintenance, CancellationToken ct)
+    {
+        await tokenLock.WaitAsync(ct);
+        try
+        {
+            if (clock.GetUtcNow() < (maintenance ? nextRenewal : expires)) return;
+            if (refresh.Length == 0) throw new Failure("Reconnect to BMW.");
+            var response = await Form("token", new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh }, ct);
+            if (response["error"]?.ToString() == "invalid_grant")
+            {
+                refresh = access = "";
+                vault?.Forget();
+                throw new Failure("BMW authorization expired or was revoked. Run bmw-mcp login.");
+            }
+            if (response["error"] != null) throw new Failure("BMW token renewal failed. Retry later.");
+            Accept(response);
+        }
+        finally { tokenLock.Release(); }
+    }
+
+    public async Task Maintain(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromHours(6), clock);
+        while (await timer.WaitForNextTickAsync(ct))
+        {
+            try { await EnsureAccess(true, ct); }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                Console.Error.WriteLine("BMW renewal failed. Check the connection or sign in again.");
+            }
+        }
+    }
     DateTime day;
     int requests;
 
@@ -89,6 +125,18 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock)
         access = result["access_token"]!.ToString();
         refresh = result["refresh_token"]?.ToString() ?? refresh;
         expires = clock.GetUtcNow().AddSeconds(lifetime - 90);
+        // Renew halfway through BMW's two-week refresh window even when idle.
+        nextRenewal = clock.GetUtcNow().AddDays(7);
+        if (vault != null)
+        {
+            try { vault.Save(Guid.Parse(client), refresh); }
+            catch (Exception)
+            {
+                access = refresh = "";
+                expires = default;
+                throw new Failure("Could not save renewed login. Check storage before signing in again.");
+            }
+        }
     }
 
     public async Task<JsonNode> Request(string path, CancellationToken ct, string[]? create = null)
@@ -96,11 +144,7 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock)
         var today = clock.GetUtcNow().UtcDateTime.Date;
         if (today != day) { day = today; requests = 0; }
         if (requests >= 50) throw new Failure("Daily BMW quota reached. Try after midnight UTC.");
-        if (clock.GetUtcNow() >= expires)
-        {
-            if (refresh.Length == 0) throw new Failure("Reconnect to BMW.");
-            Accept(await Form("token", new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh }, ct));
-        }
+        await EnsureAccess(false, ct);
 
         using var request = new HttpRequestMessage(create == null ? HttpMethod.Get : HttpMethod.Post, Api + path);
         if (create != null)

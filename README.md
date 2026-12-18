@@ -26,24 +26,43 @@ an MCP client on stdin.
    [BMW registration guide](https://bmw-cardata.bmwgroup.com/customer/public/api-documentation)
    to create a client and subscribe to **CarData API** before device authorization.
    Streaming is optional and unused here.
-   On Termux, `./bmw-mcp verify` combines steps 2 and 3 with a live test. It uses Python 3, makes up to three reads after vehicle selection and prints counts without vehicle values.
-2. In a private terminal run `./bmw-mcp connect`. Paste the client
-   UUID at the hidden prompt. Visit the displayed BMW URL and enter the code
-   there. Select the vehicle if prompted. Leave the terminal open.
+2. To remember this account, run `./bmw-mcp login` in a private terminal.
+   Enter your CarData client ID at the hidden prompt. Open the BMW link, then
+   approve the code there. Run `./bmw-mcp connect` to start the broker.
+   Leave the terminal open. To stay memory-only, skip login and run connect
+   directly when no saved login exists. On Termux, `./bmw-mcp verify` starts
+   the broker and runs the live check automatically.
 3. With the client registered using `serve`, ask “What model is my BMW? List
    active telemetry containers.” Then ask “Using my first container, what are
    the charge level, range and mileage? Include each reading’s timestamp.”
    For a privacy-preserving check run `python3 tests/smoke.py --live` from the repository root. This spends up to three reads and prints counts only.
-4. If there are no suitable containers, open another terminal and review
+4. If there are no suitable containers, stop the broker and review
    [descriptors.txt](descriptors.txt). Run
    `./bmw-mcp create-container descriptors.txt` once. This separate,
    interactive command creates a persistent BMW container after confirmation.
    BMW allows ten containers. It never deletes or changes existing ones.
-   Use the returned ID immediately with `bmw_telemetry`. An existing session
-   can cache the old container list for ten minutes. You can use a smaller file with one technical
+   Restart the broker. Use the returned ID with `bmw_telemetry`. You can use a smaller file with one technical
    descriptor per line if BMW rejects a field or you want narrower access.
-5. Press Ctrl+C to stop the session. Restarting requires device authorization.
+5. Press Ctrl+C to stop the broker. Start it again with `./bmw-mcp connect`.
+   Run `./bmw-mcp logout` while stopped to remove the saved login.
    Unsubscribe the client at BMW to revoke service access.
+
+## Saved logins
+
+- On Termux with Termux:API, `login` uses Android Keystore. The same Android
+  app user can resume access without another prompt. To require a local
+  passphrase each time, use `./bmw-mcp login --passphrase`.
+- On other platforms, choose a strong, unique local passphrase of at least
+  16 characters. Keep it in a password manager. It never goes to BMW.
+- One local account per OS profile. Stop the broker before changing accounts,
+  creating containers or logging out. The lock protects against conflicting
+  refreshes. Each restart reloads the vehicle list. Sensitive access still
+  requires `connect --sensitive` each time.
+- BMW issues one-hour access tokens and two-week refresh tokens. The broker
+  renews on startup and as needed, and checks every six hours for idle logins
+  older than seven days. It only renews while running. After expiry, revocation
+  or key loss, sign in again. For an unreadable vault, check the key first,
+  then use logout and login if recovery is needed. See [storage details](SECURITY.md).
 
 ## What the tools return
 
@@ -82,8 +101,8 @@ This server reads REST snapshots only.
 
 ## Privacy and deployment
 
-The broker uses device authorization with S256 PKCE, refreshes tokens in
-memory and stores no credentials on disk. It opens no TCP port. It trusts the
+The broker uses device authorization with S256 PKCE. With saved login enabled,
+only the client ID and refresh token are persisted in an encrypted file. It opens no TCP port. It trusts the
 current OS user. **Any process running as that user can query an open session.**
 Use a dedicated account on a trusted machine. The selected VIN is masked,
 but vehicle details may still identify you. Tool results can enter client

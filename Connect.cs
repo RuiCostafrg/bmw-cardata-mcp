@@ -14,24 +14,46 @@ static class Connect
             Console.Error.Write($"Create one BMW container with {fields.Length} fields? Type CREATE to proceed: ");
             if (Console.ReadLine() != "CREATE") return;
         }
-        Console.Error.Write("CarData client ID (hidden): ");
-        var input = new System.Text.StringBuilder();
-        while (true)
+        using var vault = Vault.Open();
+        if (args[0] == "logout")
         {
-            var key = Console.ReadKey(true);
-            if (key.Key == ConsoleKey.Enter) break;
-            if (key.Key == ConsoleKey.Backspace && input.Length > 0) input.Length--;
-            if (!char.IsControl(key.KeyChar) && input.Length < 64) input.Append(key.KeyChar);
+            vault.Forget();
+            Console.Error.WriteLine("Local login removed. Revoke service access separately in My BMW.");
+            return;
         }
-        Console.Error.WriteLine();
-        if (!Guid.TryParseExact(input.ToString().Trim(), "D", out var id))
-            throw new Failure("Expected a BMW CarData client UUID.");
+        bool login = args[0] == "login";
+        SavedLogin? saved = null;
+        Guid id;
+        if (!login && vault.Exists)
+        {
+            saved = vault.Unlock(VaultKeys.Unlock);
+            id = saved.Client;
+        }
+        else
+        {
+            if (login)
+            {
+                if (args.Length == 1 && VaultKeys.HasTermux)
+                    vault.Initialize(Protection.Termux, salt => VaultKeys.Android(salt, true));
+                else
+                    vault.Initialize(Protection.Passphrase, salt => VaultKeys.Password(salt, true));
+            }
+            else Console.Error.WriteLine("One-time session. Use bmw-mcp login to enable encrypted persistence.");
+            if (!Guid.TryParseExact(VaultKeys.ReadHidden("CarData client ID (hidden): ").Trim(), "D", out id))
+                throw new Failure("Expected a BMW CarData client UUID.");
+        }
         using var http = new HttpClient(new HttpClientHandler
         {
             AllowAutoRedirect = false, UseCookies = false, UseProxy = false
         }) { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 4_194_304 };
-        var bmw = new Bmw(http, id.ToString(), TimeProvider.System);
-        await bmw.LoginAsync((url, code) => Console.Error.WriteLine($"Open {url.AbsoluteUri} and enter {code} privately."), ct);
+        var bmw = new Bmw(http, id.ToString(), TimeProvider.System, login || saved != null ? vault : null);
+        if (saved != null) bmw.Restore(saved.Refresh);
+        else await bmw.LoginAsync((url, code) => Console.Error.WriteLine($"Open {url.AbsoluteUri} and enter {code} privately."), ct);
+        if (login)
+        {
+            Console.Error.WriteLine("Encrypted login saved. Run bmw-mcp connect to start the broker.");
+            return;
+        }
         if (fields != null)
         {
             var created = await bmw.Request("containers", ct, fields);
@@ -56,8 +78,14 @@ static class Connect
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         void Cancel(object? sender, ConsoleCancelEventArgs e) { e.Cancel = true; stop.Cancel(); }
         Console.CancelKeyPress += Cancel;
+        var maintenance = saved == null ? Task.CompletedTask : bmw.Maintain(stop.Token);
         try { await new Broker().Listen(session.Read, stop.Token); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        finally { Console.CancelKeyPress -= Cancel; }
+        finally
+        {
+            Console.CancelKeyPress -= Cancel;
+            stop.Cancel();
+            try { await maintenance; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
     }
 }

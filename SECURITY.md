@@ -30,9 +30,12 @@ Use passphrase mode on shared devices. Passphrase mode derives the key with
 PBKDF2-HMAC-SHA256 and 600,000 iterations. No passphrase or decrypted key
 is saved by this program.
 
-Logout removes the local encrypted file. The dedicated Android key stays
+Logout removes the local encrypted file and any abandoned encrypted staging
+files with the exact temporary filename pattern while holding the login lock. The dedicated Android key stays
 in Keystore. Logout cannot erase backups or revoke a token at BMW.
 If credentials are exposed, unsubscribe the client in My BMW.
-If the broker crashes between BMW rotating a token and the new file being
+If saving a rotation fails while the broker stays open, correct the storage
+problem and retry. The broker retries saving before using or rotating the new
+token. If the broker crashes between BMW rotating a token and the new file being
 committed, a fresh device login may be necessary. Process memory, crash
 dumps, compromised accounts and a hostile OS are outside this protection.

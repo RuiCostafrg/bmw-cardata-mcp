@@ -61,8 +61,8 @@ an MCP client on stdin.
 - BMW issues one-hour access tokens and two-week refresh tokens. The broker
   renews on startup and as needed, and checks every six hours for idle logins
   older than seven days. It only renews while running. After expiry, revocation
-  or key loss, sign in again. For an unreadable vault, check the key first,
-  then use logout and login if recovery is needed. See [storage details](SECURITY.md).
+  or key loss, stop the broker, run `./bmw-mcp logout`, then `./bmw-mcp login`.
+  For an unreadable vault, check the key before removing it. See [storage details](SECURITY.md).
 
 ## What the tools return
 

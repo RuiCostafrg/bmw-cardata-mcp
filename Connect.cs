@@ -11,20 +11,18 @@ static class Connect
             if (fields.Length == 0 || fields.Any(k => !k.StartsWith("vehicle.", StringComparison.Ordinal) ||
                 !k.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_')))
                 throw new Failure("Expected one BMW descriptor per line.");
-            Console.Error.Write($"Create one BMW container with {fields.Length} fields? Type CREATE to proceed: ");
-            if (Console.ReadLine() != "CREATE") return;
         }
-        using var vault = Vault.Open();
+        using var vault = Vault.Open(args[0] is "login" or "logout");
         if (args[0] == "logout")
         {
-            vault.Forget();
+            vault!.Forget();
             Console.Error.WriteLine("Local login removed. Revoke service access separately in My BMW.");
             return;
         }
         bool login = args[0] == "login";
         SavedLogin? saved = null;
         Guid id;
-        if (!login && vault.Exists)
+        if (!login && vault != null)
         {
             saved = vault.Unlock(VaultKeys.Unlock);
             id = saved.Client;
@@ -34,19 +32,18 @@ static class Connect
             if (login)
             {
                 if (args.Length == 1 && VaultKeys.HasTermux)
-                    vault.Initialize(Protection.Termux, salt => VaultKeys.Android(salt, true));
+                    vault!.Initialize(Protection.Termux, salt => VaultKeys.Android(salt, true));
                 else
-                    vault.Initialize(Protection.Passphrase, salt => VaultKeys.Password(salt, true));
+                    vault!.Initialize(Protection.Passphrase, salt => VaultKeys.Password(salt, true));
             }
             else Console.Error.WriteLine("One-time session. Use bmw-mcp login to enable encrypted persistence.");
-            if (!Guid.TryParseExact(VaultKeys.ReadHidden("CarData client ID (hidden): ").Trim(), "D", out id))
-                throw new Failure("Expected a BMW CarData client UUID.");
+            id = VaultKeys.ReadClient();
         }
         using var http = new HttpClient(new HttpClientHandler
         {
             AllowAutoRedirect = false, UseCookies = false, UseProxy = false
         }) { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 4_194_304 };
-        var bmw = new Bmw(http, id.ToString(), TimeProvider.System, login || saved != null ? vault : null);
+        var bmw = new Bmw(http, id.ToString(), TimeProvider.System, vault);
         if (saved != null) bmw.Restore(saved.Refresh);
         else await bmw.LoginAsync((url, code) => Console.Error.WriteLine($"Open {url.AbsoluteUri} and enter {code} privately."), ct);
         if (login)
@@ -56,6 +53,8 @@ static class Connect
         }
         if (fields != null)
         {
+            Console.Error.Write($"Create one BMW container with {fields.Length} fields for client …{id.ToString()[^6..]}? Type CREATE: ");
+            if (Console.ReadLine() != "CREATE") return;
             var created = await bmw.Request("containers", ct, fields);
             var container = created["containerId"]?.ToString();
             if (container is { Length: 13 } && container.All(char.IsAsciiLetterOrDigit))

@@ -13,36 +13,55 @@ static class VaultKeys
     public static byte[] Unlock(Protection mode, byte[] salt) =>
         mode == Protection.Termux ? Android(salt, false) : Password(salt, false);
 
-    public static string ReadHidden(string prompt)
+    static int ReadHidden(string prompt, Span<char> input)
     {
         if (Console.IsInputRedirected || Console.IsErrorRedirected)
             throw new Failure("Run interactively in a private terminal.");
         Console.Error.Write(prompt);
-        var input = new StringBuilder();
+        int count = 0;
         while (true)
         {
             var key = Console.ReadKey(true);
             if (key.Key == ConsoleKey.Enter) break;
-            if (key.Key == ConsoleKey.Backspace && input.Length > 0) input.Length--;
+            if (key.Key == ConsoleKey.Backspace && count > 0) input[--count] = default;
             if (!char.IsControl(key.KeyChar))
             {
-                if (input.Length >= 512) throw new Failure("Input too long.");
-                input.Append(key.KeyChar);
+                if (count >= input.Length) throw new Failure("Input too long.");
+                input[count++] = key.KeyChar;
             }
         }
         Console.Error.WriteLine();
-        return input.ToString();
+        return count;
+    }
+
+    public static Guid ReadClient()
+    {
+        Span<char> input = stackalloc char[64];
+        try
+        {
+            var length = ReadHidden("CarData client ID (hidden): ", input);
+            if (!Guid.TryParseExact(input[..length].Trim(), "D", out var id) || id == Guid.Empty)
+                throw new Failure("Expected a BMW CarData client UUID.");
+            return id;
+        }
+        finally { input.Clear(); }
     }
 
     public static byte[] Password(byte[] salt, bool create)
     {
-        var password = ReadHidden("Local vault passphrase (hidden): ");
-        if (create && (password.Length < 16 || ReadHidden("Repeat passphrase: ") != password))
-            throw new Failure("Use matching passphrases of at least 16 characters.");
-        return Derive(password, salt);
+        Span<char> first = stackalloc char[512];
+        Span<char> second = stackalloc char[512];
+        try
+        {
+            var length = ReadHidden("Local vault passphrase (hidden): ", first);
+            if (create && (length < 16 || !first[..length].SequenceEqual(second[..ReadHidden("Repeat passphrase: ", second)])))
+                throw new Failure("Use matching passphrases of at least 16 characters.");
+            return Derive(first[..length], salt);
+        }
+        finally { first.Clear(); second.Clear(); }
     }
 
-    internal static byte[] Derive(string password, byte[] salt) =>
+    internal static byte[] Derive(ReadOnlySpan<char> password, byte[] salt) =>
         Rfc2898DeriveBytes.Pbkdf2(password, salt, 600_000, HashAlgorithmName.SHA256, 32);
 
     public static byte[] Android(byte[] salt, bool create)
@@ -79,21 +98,24 @@ static class VaultKeys
         info.Environment["PATH"] = Bin + ":/system/bin:/usr/bin:/bin";
         foreach (var arg in args) info.ArgumentList.Add(arg);
         using var process = Process.Start(info) ?? throw Unavailable();
-        using var output = new MemoryStream();
+        // One byte beyond the expected maximum distinguishes overflow from EOF.
+        var output = new byte[challenge == null ? 65537 : 385];
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
-            var copying = process.StandardOutput.BaseStream.CopyToAsync(output);
+            var copying = process.StandardOutput.BaseStream.ReadAtLeastAsync(output, output.Length, false, timeout.Token);
             var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
             if (challenge != null) process.StandardInput.BaseStream.Write(challenge);
             process.StandardInput.Close();
-            if (!process.WaitForExit(30000) || !Task.WaitAll([copying, errors], 5000) || process.ExitCode != 0)
+            var length = copying.AsTask().GetAwaiter().GetResult();
+            if (length == output.Length || !process.WaitForExit(5000) || !errors.Wait(5000) || process.ExitCode != 0)
                 throw Unavailable();
-            return output.ToArray();
+            return output[..length];
         }
         finally
         {
             if (!process.HasExited) process.Kill(true);
-            CryptographicOperations.ZeroMemory(output.GetBuffer());
+            CryptographicOperations.ZeroMemory(output);
         }
     }
 }

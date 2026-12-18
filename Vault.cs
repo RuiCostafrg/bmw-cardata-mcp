@@ -19,14 +19,37 @@ sealed class Vault : IDisposable
     readonly FileStream lease;
     readonly byte[] header = new byte[HeaderSize];
     byte[]? key;
-    public bool Exists => File.Exists(path);
+    public bool Exists => Present(path);
 
-    public static Vault Open()
+    public static Vault? Open(bool required)
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
-            Environment.SpecialFolderOption.Create);
+            Environment.SpecialFolderOption.DoNotVerify);
         if (!Path.IsPathFullyQualified(home)) throw new Failure("Private application storage unavailable.");
-        return new Vault(Path.Combine(home, "bmw-cardata-mcp"));
+        var directory = Path.Combine(home, "bmw-cardata-mcp");
+        return required ? new Vault(directory) : OpenIfSaved(directory);
+    }
+
+    internal static Vault? OpenIfSaved(string directory)
+    {
+        if (!Present(directory)) return null;
+        CheckPath(directory);
+        return Present(Path.Combine(directory, "login.vault")) ? new Vault(directory) : null;
+    }
+
+    static bool Present(string file)
+    {
+        try
+        {
+            if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                throw new Failure("Refusing a linked login path.");
+            return true;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            if (new FileInfo(file).LinkTarget != null) throw new Failure("Refusing a dangling login link.");
+            return false;
+        }
     }
 
     internal Vault(string directory)
@@ -36,8 +59,9 @@ sealed class Vault : IDisposable
         CheckPath(directory);
         path = Path.Combine(directory, "login.vault");
         var lockPath = Path.Combine(directory, "session.lock");
-        if (File.Exists(lockPath)) CheckPath(lockPath);
-        try { lease = new FileStream(lockPath, Options(FileMode.OpenOrCreate)); }
+        bool existing = Present(lockPath);
+        if (existing) CheckPath(lockPath);
+        try { lease = new FileStream(lockPath, Options(existing ? FileMode.Open : FileMode.CreateNew)); }
         catch (IOException) { throw new Failure("Cannot lock saved login. Stop the other broker or setup command first."); }
     }
 
@@ -52,7 +76,7 @@ sealed class Vault : IDisposable
     static FileStreamOptions Options(FileMode mode)
     {
         var options = new FileStreamOptions { Mode = mode, Access = FileAccess.Write, Share = FileShare.None };
-        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = Private;
+        if (!OperatingSystem.IsWindows() && mode == FileMode.CreateNew) options.UnixCreateMode = Private;
         return options;
     }
 
@@ -128,8 +152,17 @@ sealed class Vault : IDisposable
 
     public void Forget()
     {
-        if (Exists) File.Delete(path);
         ClearKey();
+        foreach (var tmp in Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "login.vault.*"))
+        {
+            const string prefix = "login.vault.";
+            var name = Path.GetFileName(tmp);
+            if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var suffix = name[prefix.Length..];
+            if (suffix.Length == 32 && Guid.TryParseExact(suffix, "N", out _) && Present(tmp))
+                File.Delete(tmp);
+        }
+        if (Exists) File.Delete(path);
     }
 
     void ClearKey()

@@ -30,6 +30,7 @@ static class VaultContract
 
         try
         {
+            Check(Vault.OpenIfSaved(path) == null && !Directory.Exists(path));
             using (var first = new Vault(path))
             {
                 first.Initialize(Protection.Passphrase, Key);
@@ -53,10 +54,14 @@ static class VaultContract
             using (var wrong = new Vault(path))
                 Reject(() => wrong.Unlock((_, salt) => VaultKeys.Derive("wrong passphrase", salt)));
             Check(bytes.SequenceEqual(File.ReadAllBytes(file)));
-            var modified = bytes.ToArray();
-            modified[^1] ^= 1;
-            File.WriteAllBytes(file, modified);
-            using (var damaged = new Vault(path)) Reject(() => damaged.Unlock(Unlock));
+            foreach (var index in new[] { 0, 4, 6, bytes.Length - 1 })
+            {
+                var modified = bytes.ToArray();
+                modified[index] ^= 1;
+                File.WriteAllBytes(file, modified);
+                using var damaged = new Vault(path);
+                Reject(() => damaged.Unlock(Unlock));
+            }
             File.WriteAllBytes(file, bytes);
             var mock = new Mock();
             using var http = new HttpClient(mock);
@@ -66,7 +71,15 @@ static class VaultContract
                 Check(saved.Client == client && saved.Refresh == "rotate");
                 var bmw = new Bmw(http, client.ToString(), TimeProvider.System, second);
                 bmw.Restore(saved.Refresh);
+                // Block atomic replacement after the token exchange.
+                File.Delete(file);
+                Directory.CreateDirectory(file);
+                try { await bmw.Request("vehicles/mappings", default); throw new Exception("Write failure missed"); }
+                catch (Failure e) { Check(e.Message.Contains("storage")); }
+                Directory.Delete(file);
+                mock.RefreshError = "unexpected_second_exchange";
                 await bmw.Request("vehicles/mappings", default);
+                mock.RefreshError = null;
                 Check(mock.Refreshed);
             }
             using (var third = new Vault(path))
@@ -83,10 +96,24 @@ static class VaultContract
                 }
                 third.Initialize(Protection.Passphrase, Key);
                 third.Save(client, "replacement");
+                var orphan = file + "." + Guid.NewGuid().ToString("N");
+                File.Copy(file, orphan);
+                File.WriteAllText(file + ".notes", "unrelated");
                 third.Forget();
+                Check(!File.Exists(orphan) && File.Exists(file + ".notes"));
+                File.Delete(file + ".notes");
                 Check(!File.Exists(file));
             }
             Check(Directory.GetFiles(path).Length == 1); // only the lock remains
+            if (!OperatingSystem.IsWindows())
+            {
+                var lockPath = Path.Combine(path, "session.lock");
+                var target = Path.Combine(path, "absent");
+                File.Delete(lockPath);
+                File.CreateSymbolicLink(lockPath, target);
+                Reject(() => { using var other = new Vault(path); });
+                Check(!File.Exists(target));
+            }
         }
         finally
         {

@@ -41,6 +41,9 @@ try:
     for start in ("2026-02-31", "2026-03-01", "2026-04-02"):
         assert call("charging", **{"from": start, "to": "2026-03-01"}).get("isError", False)
     assert call("settings", cursor="x" * 4097).get("isError", False)
+    for name, params in [("settings", {}), ("charging", {"from": "2026-01-01", "to": "2026-01-02"})]:
+        assert not call(name, cursor="é" * 2048, **params).get("isError", False)
+        assert call(name, cursor="é" * 2049, **params).get("isError", False)
 finally:
     process.stdin.close()
     assert process.wait(timeout=15) == 0

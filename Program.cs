@@ -44,7 +44,7 @@ record Query(string Section, string? Container = null, string? From = null, stri
             throw new McpException("Choose a container ID from bmw_containers.");
         if (Section == "charging" && (!Date(From, out var start) || !Date(To, out var end) || start >= end))
             throw new McpException("Use increasing UTC dates in YYYY-MM-DD format.");
-        if (Cursor?.Length > 4096)
+        if (Cursor != null && System.Text.Encoding.UTF8.GetByteCount(Cursor) > 4096)
             throw new McpException("Invalid cursor.");
     }
 

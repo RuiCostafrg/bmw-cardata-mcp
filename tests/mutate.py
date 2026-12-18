@@ -8,7 +8,7 @@ original = source.read_text(encoding="utf-8")
 try:
     for old, new in [("ReadOnly = true", "ReadOnly = false"),
                      ("start >= end", "start > end"),
-                     ("Length > 4096", "Length > 4097"),
+                     ("GetByteCount(Cursor) > 4096", "GetByteCount(Cursor) > 4097"),
                      ("!Container.All(char.IsAsciiLetterOrDigit)", "false")]:
         assert original.count(old) == 1
         source.write_text(original.replace(old, new), encoding="utf-8")

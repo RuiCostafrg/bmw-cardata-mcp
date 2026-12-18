@@ -11,10 +11,10 @@ Install the .NET 10 or 11 SDK and the .NET 10 runtime. From the repository root 
 ```sh
 dotnet restore --locked-mode
 dotnet publish --no-restore -c Release -o bin/local
-python3 tests/smoke.py ./bin/local/bmw-mcp demo
+python3 tests/smoke.py ./bmw-mcp demo
 ```
 
-Python 3 is only for the test. [Register your client](clients.md) with the
+On Linux and macOS the included launcher resolves dotnet through PATH. On Windows use bin/local/bmw-mcp.exe directly. Python 3 is only for the test. [Register your client](clients.md) with the
 absolute path to the executable. Running the stdio server directly waits for
 an MCP client on stdin.
 
@@ -25,15 +25,16 @@ an MCP client on stdin.
    [BMW registration guide](https://bmw-cardata.bmwgroup.com/customer/public/api-documentation)
    to create a client and subscribe to **CarData API** before device authorization.
    Streaming is optional and unused here.
-2. In a private terminal run `./bin/local/bmw-mcp connect`. Paste the client
+2. In a private terminal run `./bmw-mcp connect`. Paste the client
    UUID at the hidden prompt. Visit the displayed BMW URL and enter the code
    there. Select the vehicle if prompted. Leave the terminal open.
 3. With the client registered using `serve`, ask “What model is my BMW? List
    active telemetry containers.” Then ask “Using my first container, what are
    the charge level, range and mileage? Include each reading’s timestamp.”
+   For a privacy-preserving check run `python3 tests/smoke.py --live` from the repository root. This spends up to three reads and prints counts only.
 4. If there are no suitable containers, stop the session and review
    [descriptors.txt](descriptors.txt). Run
-   `./bin/local/bmw-mcp create-container descriptors.txt` once. This separate,
+   `./bmw-mcp create-container descriptors.txt` once. This separate,
    interactive command creates a persistent BMW container after confirmation.
    BMW allows ten containers. It never deletes or changes existing ones.
    Reconnect after creation. You can use a smaller file with one technical
@@ -56,7 +57,7 @@ an MCP client on stdin.
 Use `cursor` with the returned `nextToken` for the next page of charging history
 or settings. The default telemetry list in [Session.cs](Session.cs) covers
 battery, fuel, range, mileage, doors and tyre pressures. Run
-`./bin/local/bmw-mcp connect --sensitive` to allow **all** returned telemetry,
+`./bmw-mcp connect --sensitive` to allow **all** returned telemetry,
 including potential GPS and destination data, plus history and settings.
 This applies to every process with access to the session. Availability depends
 on model, market, subscription, privacy settings and the last vehicle upload.

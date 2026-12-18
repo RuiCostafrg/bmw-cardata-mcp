@@ -15,12 +15,14 @@ sealed class Broker(string name = "bmw-cardata-mcp-v1")
         timeout.CancelAfter(TimeSpan.FromSeconds(55));
         try
         {
-            await pipe.ConnectAsync(5000, timeout.Token);
+            await pipe.ConnectAsync(15000, timeout.Token);
             await Write(pipe, query, timeout.Token);
             var reply = await Read<Reply>(pipe, 32 * 1024 * 1024, timeout.Token);
             await pipe.WriteAsync(new byte[] { 1 }, timeout.Token);
             return reply?.Data ?? throw new McpException(reply?.Error ?? "No response.");
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (TimeoutException) { throw new McpException("BMW session busy or offline. Check the local connect terminal."); }
         catch (Exception e) when (e is not McpException)
         {
             throw new McpException("BMW session unavailable. Run bmw-mcp connect locally.");
@@ -29,11 +31,12 @@ sealed class Broker(string name = "bmw-cardata-mcp-v1")
 
     public async Task Listen(Func<Query, CancellationToken, Task<string>> read, CancellationToken ct)
     {
-        using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, Options);
+        using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, Options | PipeOptions.FirstPipeInstance);
         Console.Error.WriteLine("Local session ready. Same-user applications can read it. Ctrl+C ends access.");
         while (!ct.IsCancellationRequested)
         {
-            await pipe.WaitForConnectionAsync(ct);
+            try { await pipe.WaitForConnectionAsync(ct); }
+            catch (UnauthorizedAccessException) { continue; }
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             try
             {

@@ -48,7 +48,9 @@ sealed class Session(Bmw bmw, string vin, bool sensitive, TimeProvider clock)
             _ => throw new Failure("Unsupported request.")
         };
         var now = clock.GetUtcNow();
-        if (cache.TryGetValue(endpoint, out var saved) && now < saved.Until) return saved.Value;
+        foreach (var key in cache.Where(e => e.Value.Until <= now).Select(e => e.Key).ToArray())
+            cache.Remove(key);
+        if (cache.TryGetValue(endpoint, out var saved)) return saved.Value;
         var path = endpoint == "containers" ? endpoint : $"vehicles/{vin}/{endpoint}";
         var data = await bmw.Request(path, ct);
         if (query.Section == "containers")
@@ -68,7 +70,7 @@ sealed class Session(Bmw bmw, string vin, bool sensitive, TimeProvider clock)
         if (data is JsonObject obj) obj.Remove("vin");
         var result = new JsonObject { ["retrievedUtc"] = now, ["data"] = data }.ToJsonString()
             .Replace(vin, "[redacted]", StringComparison.OrdinalIgnoreCase);
-        if (cache.Count >= 12) cache.Clear();
+        if (cache.Count >= 12) cache.Remove(cache.MinBy(pair => pair.Value.Until).Key);
         cache[endpoint] = (now.AddMinutes(10), result);
         return result;
     }

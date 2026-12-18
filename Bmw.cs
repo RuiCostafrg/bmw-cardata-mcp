@@ -26,7 +26,12 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock)
         };
         request.Headers.Accept.ParseAdd("application/json");
         using var response = await http.SendAsync(request, ct);
-        var body = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct))!;
+        if ((int)response.StatusCode >= 500)
+            throw new Failure("BMW authorization service unavailable. Try later.");
+        JsonNode? body;
+        try { body = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)); }
+        catch (System.Text.Json.JsonException) { throw new Failure("Invalid BMW authorization response."); }
+        if (body is not JsonObject) throw new Failure("Missing BMW authorization response.");
         if (!response.IsSuccessStatusCode && body["error"] is null)
             throw new Failure("BMW rejected authorization. Check the client and API subscription.");
         return body;
@@ -75,10 +80,15 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock)
 
     void Accept(JsonNode result)
     {
-        if (result["access_token"] is null) throw new Failure("Start connect again to renew BMW access.");
+        if (result["error"] != null || string.IsNullOrEmpty(result["access_token"]?.ToString()) ||
+            !int.TryParse(result["expires_in"]?.ToString(), out int lifetime) || lifetime <= 90)
+        {
+            access = refresh = "";
+            throw new Failure("Start connect again to renew BMW access.");
+        }
         access = result["access_token"]!.ToString();
         refresh = result["refresh_token"]?.ToString() ?? refresh;
-        expires = clock.GetUtcNow().AddSeconds(int.Parse(result["expires_in"]!.ToString()) - 90);
+        expires = clock.GetUtcNow().AddSeconds(lifetime - 90);
     }
 
     public async Task<JsonNode> Request(string path, CancellationToken ct, string[]? create = null)

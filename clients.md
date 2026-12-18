@@ -13,14 +13,14 @@ Remove the demo registration before adding the live one.
 ## [Codex CLI](https://developers.openai.com/codex/mcp/)
 
 ```sh
-codex mcp add bmw -- /path/to/bmw-mcp serve
+codex mcp add bmw -- /absolute/path/to/repo/bmw-mcp serve
 codex mcp get bmw
 ```
 
 ## [Claude Code](https://code.claude.com/docs/en/mcp)
 
 ```sh
-claude mcp add --transport stdio --scope local bmw -- /path/to/bmw-mcp serve
+claude mcp add --transport stdio --scope local bmw -- /absolute/path/to/repo/bmw-mcp serve
 claude mcp get bmw
 ```
 
@@ -29,7 +29,7 @@ Local scope is private to the current project. Use user scope for all projects.
 ## [Pi](https://pi.dev/docs/latest/mcp)
 
 ```sh
-pi mcp add bmw -- /path/to/bmw-mcp serve
+pi mcp add bmw -- /absolute/path/to/repo/bmw-mcp serve
 pi mcp list
 ```
 
@@ -40,9 +40,13 @@ replace the built-in configuration.
 ## [OpenCode](https://opencode.ai/docs/mcp-servers/)
 
 ```sh
-opencode mcp add bmw -- /path/to/bmw-mcp serve
+opencode mcp add bmw -- /absolute/path/to/repo/bmw-mcp serve
 opencode mcp list
 ```
 
 Use `--global` for user-level configuration. Review local project config before
 committing it. Never add BMW credentials to the command or environment.
+
+If OpenCode ignores a project config in an untrusted directory, first review
+its contents. For a trusted config you can explicitly select the path with
+`OPENCODE_CONFIG="$PWD/opencode.json" opencode mcp list`.

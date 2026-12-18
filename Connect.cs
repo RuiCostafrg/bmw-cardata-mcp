@@ -49,6 +49,11 @@ static class Connect
                 throw new Failure("Invalid selection.");
         }
         var session = new Session(bmw, vehicles[index - 1], args.Length == 2, TimeProvider.System);
-        await new Broker().Listen(session.Read, ct);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        void Cancel(object? sender, ConsoleCancelEventArgs e) { e.Cancel = true; stop.Cancel(); }
+        Console.CancelKeyPress += Cancel;
+        try { await new Broker().Listen(session.Read, stop.Token); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally { Console.CancelKeyPress -= Cancel; }
     }
 }

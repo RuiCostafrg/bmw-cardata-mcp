@@ -2,8 +2,6 @@ using ModelContextProtocol;
 using ModelContextProtocol.Server;
 using System.Text.Json;
 
-using var stop = new CancellationTokenSource();
-if (args is ["connect", ..] or ["create-container", ..]) Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
 try
 {
     switch (args)
@@ -11,7 +9,7 @@ try
         case ["demo"]: await Tools.Run(Demo); break;
         case ["serve"]: await Tools.Run(new Broker().Fetch); break;
         case ["connect"] or ["connect", "--sensitive"] or ["create-container", _]:
-            await Connect.Run(args, stop.Token);
+            await Connect.Run(args, CancellationToken.None);
             break;
         default:
             Console.Error.WriteLine("Usage: bmw-mcp demo | serve | connect [--sensitive] | create-container FILE");
@@ -19,7 +17,6 @@ try
     }
     return 0;
 }
-catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 0; }
 catch (Failure e) { Console.Error.WriteLine(e.Message); return 1; }
 catch (Exception) { Console.Error.WriteLine("Session failed. Check connectivity, BMW response and existing local sessions."); return 1; }
 

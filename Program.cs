@@ -8,11 +8,12 @@ try
     {
         case ["demo"]: await Tools.Run(Demo); break;
         case ["serve"]: await Tools.Run(new Broker().Fetch); break;
+        case ["login"] or ["login", "--passphrase"] or ["logout"]:
         case ["connect"] or ["connect", "--sensitive"] or ["create-container", _]:
             await Connect.Run(args, CancellationToken.None);
             break;
         default:
-            Console.Error.WriteLine("Usage: bmw-mcp demo | serve | connect [--sensitive] | create-container FILE");
+            Console.Error.WriteLine("Usage: bmw-mcp demo | serve | login [--passphrase] | logout | connect [--sensitive] | create-container FILE");
             return 2;
     }
     return 0;

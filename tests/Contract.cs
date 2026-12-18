@@ -62,6 +62,7 @@ finally
     try { await listener; } catch (OperationCanceledException) { }
 }
 Console.WriteLine("BMW simulated contract passed.");
+await VaultContract.Run();
 
 static void Check(bool ok)
 {
@@ -79,6 +80,7 @@ sealed class Mock : HttpMessageHandler
     public const string Vin = "WBA00000000000000";
     public int Reads;
     public bool Refreshed;
+    public string? RefreshError;
     string challenge = "";
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
@@ -97,9 +99,14 @@ sealed class Mock : HttpMessageHandler
             }
             if (form["grant_type"] == "refresh_token")
             {
+                if (RefreshError != null)
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                    {
+                        Content = new StringContent(new JsonObject { ["error"] = RefreshError }.ToJsonString())
+                    };
                 if (form["refresh_token"] != "rotate") throw new Exception();
                 Refreshed = true;
-                return Ok("""{"access_token":"renewed","expires_in":3600}""");
+                return Ok("""{"access_token":"renewed","refresh_token":"rotated-token","expires_in":3600}""");
             }
             var hash = SHA256.HashData(Encoding.ASCII.GetBytes(form["code_verifier"]));
             if (challenge != System.Buffers.Text.Base64Url.EncodeToString(hash) || form["device_code"] != "device") throw new Exception();

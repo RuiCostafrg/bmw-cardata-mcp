@@ -2,20 +2,22 @@ using System.IO.Pipes;
 using System.Text.Json;
 using ModelContextProtocol;
 
-sealed class Broker(string name = "bmw-cardata-mcp-v1")
+// PRoot expands /tmp to a host path. Keep the Unix socket below the 108-byte limit.
+sealed class Broker(string name = Broker.DefaultName)
 {
-    const PipeOptions Options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+    internal const string DefaultName = "bmw-v2";
     record Reply(string? Data, string? Error);
 
     public async Task<string> Fetch(Query query, CancellationToken ct)
     {
         query.Validate();
-        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, Options);
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeIdentity.Options);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(55));
         try
         {
             await pipe.ConnectAsync(15000, timeout.Token);
+            if (!PipeIdentity.Allows(pipe)) throw new UnauthorizedAccessException();
             await Write(pipe, query, timeout.Token);
             var reply = await Read<Reply>(pipe, 32 * 1024 * 1024, timeout.Token);
             await pipe.WriteAsync(new byte[] { 1 }, timeout.Token);
@@ -31,7 +33,7 @@ sealed class Broker(string name = "bmw-cardata-mcp-v1")
 
     public async Task Listen(Func<Query, CancellationToken, Task<string>> read, CancellationToken ct)
     {
-        using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, Options | PipeOptions.FirstPipeInstance);
+        using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeIdentity.Options | PipeOptions.FirstPipeInstance);
         Console.Error.WriteLine("Local session ready. Same-user applications can read it. Ctrl+C ends access.");
         while (!ct.IsCancellationRequested)
         {
@@ -41,6 +43,7 @@ sealed class Broker(string name = "bmw-cardata-mcp-v1")
             try
             {
                 timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                if (!PipeIdentity.Allows(pipe)) continue;
                 var query = await Read<Query>(pipe, 32768, timeout.Token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(45));
                 Reply reply;

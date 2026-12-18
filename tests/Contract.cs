@@ -25,7 +25,14 @@ try { await session.Read(new("settings"), ct); throw new Exception(); } catch (F
 clock.Offset = TimeSpan.FromHours(2);
 await live.Read(new("charging", From: "2026-01-01", To: "2026-01-03", Cursor: "a&b"), ct);
 Check(mock.Refreshed);
-var broker = new Broker(Guid.NewGuid().ToString());
+// A longer name is silently remapped per PRoot instance, breaking cross-session reads.
+Check(Encoding.UTF8.GetByteCount(new string('x', 81) + "/CoreFxPipe_" + Broker.DefaultName) < 108);
+Check(PipeIdentity.Matches(12345, 12345, () => throw new Exception()));
+Check(PipeIdentity.Matches(12345, 0, () => 12345));
+Check(!PipeIdentity.Matches(12345, 0, () => 12346));
+Check(!PipeIdentity.Matches(12345, 0, () => throw new IOException()));
+Check(!PipeIdentity.Matches(12345, 12346, () => 12345));
+var broker = new Broker(Guid.NewGuid().ToString("N")[..10]);
 var listener = broker.Listen(session.Read, ct);
 try
 {

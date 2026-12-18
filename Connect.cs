@@ -1,5 +1,18 @@
 static class Connect
 {
+    internal static bool RetrySave(TextReader input, TextWriter output)
+    {
+        output.Write("Cannot save BMW login. Fix storage and press Enter to retry, or type ABANDON to exit and risk losing authorization: ");
+        string? answer;
+        while ((answer = input.ReadLine()) != null)
+        {
+            if (answer.Length == 0) return true;
+            if (answer == "ABANDON") return false;
+            output.Write("Press Enter to retry or type ABANDON: ");
+        }
+        return false;
+    }
+
     public static async Task Run(string[] args, CancellationToken ct)
     {
         if (Console.IsInputRedirected || Console.IsErrorRedirected)
@@ -44,6 +57,7 @@ static class Connect
             AllowAutoRedirect = false, UseCookies = false, UseProxy = false
         }) { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 4_194_304 };
         var bmw = new Bmw(http, id.ToString(), TimeProvider.System, vault);
+        bmw.RetryStartupSave = () => RetrySave(Console.In, Console.Error);
         if (saved != null) bmw.Restore(saved.Refresh);
         else await bmw.LoginAsync((url, code) => Console.Error.WriteLine($"Open {url.AbsoluteUri} and enter {code} privately."), ct);
         if (login)
@@ -73,6 +87,7 @@ static class Connect
             if (!int.TryParse(Console.ReadLine(), out index) || index < 1 || index > vehicles.Length)
                 throw new Failure("Invalid selection.");
         }
+        bmw.RetryStartupSave = null;
         var session = new Session(bmw, vehicles[index - 1], args.Length == 2, TimeProvider.System);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         void Cancel(object? sender, ConsoleCancelEventArgs e) { e.Cancel = true; stop.Cancel(); }

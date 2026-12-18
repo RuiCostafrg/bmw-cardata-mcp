@@ -17,12 +17,20 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
     public void Restore(string savedRefresh) => refresh = savedRefresh;
 
     bool pendingSave;
+    volatile bool revoked;
+    public Func<bool>? RetryStartupSave { get; set; }
+
+    public void CheckAuthorization()
+    {
+        if (revoked) throw new Failure("BMW authorization expired or was revoked. Stop the broker, run logout, then login.");
+    }
 
     async Task<string> EnsureAccess(bool maintenance, CancellationToken ct, string? rejected = null)
     {
         await tokenLock.WaitAsync(ct);
         try
         {
+            CheckAuthorization();
             PersistPending();
             if (rejected != null && rejected == access) expires = default;
             if (clock.GetUtcNow() < (maintenance ? nextRenewal : expires)) return access;
@@ -32,8 +40,13 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
             {
                 refresh = access = "";
                 expires = nextRenewal = default;
-                vault?.Forget();
-                throw new Failure("BMW authorization expired or was revoked. Run bmw-mcp login.");
+                revoked = true;
+                try { vault?.Forget(); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or Failure)
+                {
+                    Console.Error.WriteLine("Could not remove revoked login. Check storage and retry logout.");
+                }
+                CheckAuthorization();
             }
             if (response["error"] != null) throw new Failure("BMW token renewal failed. Retry later.");
             Accept(response);
@@ -48,6 +61,11 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
         while (await timer.WaitForNextTickAsync(ct))
         {
             try { await EnsureAccess(true, ct); }
+            catch (Failure e) when (revoked)
+            {
+                Console.Error.WriteLine(e.Message);
+                return;
+            }
             catch (Exception) when (!ct.IsCancellationRequested)
             {
                 Console.Error.WriteLine("BMW renewal failed. Check the connection or sign in again.");
@@ -141,13 +159,21 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
     // or use this access token until the current pair has been committed.
     void PersistPending()
     {
-        if (!pendingSave) return;
-        try { vault!.Save(Guid.Parse(client), refresh); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
+        while (pendingSave)
         {
-            throw new Failure("Cannot save renewed login. Check storage and retry before stopping the broker.");
+            try
+            {
+                vault!.Save(Guid.Parse(client), refresh);
+                pendingSave = false;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                if (RetryStartupSave == null)
+                    throw new Failure("Cannot save renewed login. Check storage and retry before stopping the broker.");
+                if (!RetryStartupSave())
+                    throw new Failure("Login save abandoned. You may need to authorize BMW again.");
+            }
         }
-        pendingSave = false;
     }
 
     public async Task<JsonNode> Request(string path, CancellationToken ct, string[]? create = null)

@@ -104,6 +104,7 @@ static class VaultContract
                 File.Delete(file + ".notes");
                 Check(!File.Exists(file));
             }
+            await StartupRecovery(path, file, client, Key);
             Check(Directory.GetFiles(path).Length == 1); // only the lock remains
             if (!OperatingSystem.IsWindows())
             {
@@ -120,5 +121,48 @@ static class VaultContract
             if (Directory.Exists(path)) Directory.Delete(path, true);
         }
         Console.WriteLine("Encrypted restart and rotation passed.");
+    }
+
+    static async Task StartupRecovery(string path, string file, Guid client, Func<byte[], byte[]> key)
+    {
+        Check(!Connect.RetrySave(new StringReader("ABANDON\n"), TextWriter.Null));
+        using var vault = new Vault(path);
+        vault.Initialize(Protection.Passphrase, key);
+        var mock = new Mock();
+        using var http = new HttpClient(mock);
+        var clock = new Clock();
+        var bmw = new Bmw(http, client.ToString(), clock, vault);
+        var retries = 0;
+        bmw.RetryStartupSave = () =>
+        {
+            retries++;
+            Reject(() => { using var other = new Vault(path); });
+            Check(mock.Reads == 0);
+            Directory.Delete(file);
+            return Connect.RetrySave(new StringReader("\n"), TextWriter.Null);
+        };
+
+        // Force a failed commit both on first authorization and on startup rotation.
+        Directory.CreateDirectory(file);
+        await bmw.LoginAsync((_, _) => { }, default);
+        Check(retries == 1 && vault.Exists);
+        File.Delete(file);
+        Directory.CreateDirectory(file);
+        clock.Offset = TimeSpan.FromHours(2);
+        var session = new Session(bmw, Mock.Vin, false, TimeProvider.System);
+        await session.Read(new("vehicle"), default);
+        Check(retries == 2 && vault.Exists && mock.Reads == 1);
+
+        // A directory in place of the file prevents cleanup on revocation.
+        File.Delete(file);
+        Directory.CreateDirectory(file);
+        clock.Offset = TimeSpan.FromHours(4);
+        mock.RefreshError = "invalid_grant";
+        foreach (var section in new[] { "containers", "vehicle" })
+        {
+            try { await session.Read(new(section), default); throw new Exception("Revoked data returned"); }
+            catch (Failure e) { Check(e.Message.Contains("revoked")); }
+        }
+        Directory.Delete(file);
     }
 }

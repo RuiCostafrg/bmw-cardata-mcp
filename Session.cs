@@ -31,6 +31,7 @@ sealed class Session(Bmw bmw, string vin, bool sensitive, TimeProvider clock)
     public async Task<string> Read(Query query, CancellationToken ct)
     {
         query.Validate();
+        bmw.CheckAuthorization();
         if (!sensitive && query.Section is "charging" or "settings")
             throw new Failure("Requires a local connect --sensitive session.");
 

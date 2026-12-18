@@ -34,6 +34,11 @@ Logout removes the local encrypted file and any abandoned encrypted staging
 files with the exact temporary filename pattern while holding the login lock. The dedicated Android key stays
 in Keystore. Logout cannot erase backups or revoke a token at BMW.
 If credentials are exposed, unsubscribe the client in My BMW.
+If a vault write fails during sign-in, connection or container setup, fix storage
+and press Enter to retry the same encrypted save. The command keeps its lease
+and pending token in memory. Typing `ABANDON` or terminating the process can
+require fresh authorization. A revoked session stops serving cached readings.
+
 If saving a rotation fails while the broker stays open, correct the storage
 problem and retry. The broker retries saving before using or rotating the new
 token. If the broker crashes between BMW rotating a token and the new file being

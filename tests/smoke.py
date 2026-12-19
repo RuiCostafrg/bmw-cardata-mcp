@@ -5,7 +5,7 @@ import sys
 
 live = sys.argv[1:] == ["--live"]
 command = ["dotnet", "bin/local/bmw-mcp.dll", "serve"] if live else sys.argv[1:]
-process = subprocess.Popen(command or ["dotnet", "bin/Debug/net10.0/bmw-mcp.dll", "demo"],
+process = subprocess.Popen(command or ["dotnet", "bin/Debug/net11.0/bmw-mcp.dll", "demo"],
                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
 

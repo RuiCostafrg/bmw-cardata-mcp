@@ -15,7 +15,8 @@ static class Connect
 
     public static async Task Run(string[] args, CancellationToken ct)
     {
-        if (Console.IsInputRedirected || Console.IsErrorRedirected)
+        bool headless = args is ["connect", "--headless"];
+        if (!headless && (Console.IsInputRedirected || Console.IsErrorRedirected))
             throw new Failure("Run interactively in a private terminal.");
         string[]? fields = null;
         if (args[0] == "create-container")
@@ -35,16 +36,23 @@ static class Connect
         bool login = args[0] == "login";
         SavedLogin? saved = null;
         Guid id;
+        if (headless && vault == null) throw new Failure("Run login --managed first.");
         if (!login && vault != null)
         {
-            saved = vault.Unlock(VaultKeys.Unlock);
+            saved = vault.Unlock((mode, salt) =>
+            {
+                if (headless && mode != Protection.Managed) throw new Failure("Headless startup requires a managed vault.");
+                return VaultKeys.Unlock(mode, salt);
+            });
             id = saved.Client;
         }
         else
         {
             if (login)
             {
-                if (args.Length == 1 && VaultKeys.HasTermux)
+                if (args is ["login", "--managed"])
+                    vault!.Initialize(Protection.Managed, ManagedKey.Load);
+                else if (args.Length == 1 && VaultKeys.HasTermux)
                     vault!.Initialize(Protection.Termux, salt => VaultKeys.Android(salt, true));
                 else
                     vault!.Initialize(Protection.Passphrase, salt => VaultKeys.Password(salt, true));
@@ -57,7 +65,7 @@ static class Connect
             AllowAutoRedirect = false, UseCookies = false, UseProxy = false
         }) { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 4_194_304 };
         var bmw = new Bmw(http, id.ToString(), TimeProvider.System, vault);
-        bmw.RetryStartupSave = () => RetrySave(Console.In, Console.Error);
+        if (!headless) bmw.RetryStartupSave = () => RetrySave(Console.In, Console.Error);
         if (saved != null) bmw.Restore(saved.Refresh);
         else await bmw.LoginAsync((url, code) => Console.Error.WriteLine($"Open {url.AbsoluteUri} and enter {code} privately."), ct);
         if (login)
@@ -79,6 +87,7 @@ static class Connect
         }
         var vehicles = Session.Primary(await bmw.Request("vehicles/mappings", ct)).Distinct().ToArray();
         if (vehicles.Length == 0) throw new Failure("No primary BMW vehicle mapped.");
+        if (headless && vehicles.Length != 1) throw new Failure("Use interactive connect to select a vehicle.");
         int index = 1;
         if (vehicles.Length > 1)
         {
@@ -88,7 +97,7 @@ static class Connect
                 throw new Failure("Invalid selection.");
         }
         bmw.RetryStartupSave = null;
-        var session = new Session(bmw, vehicles[index - 1], args.Length == 2, TimeProvider.System);
+        var session = new Session(bmw, vehicles[index - 1], args is ["connect", "--sensitive"], TimeProvider.System);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         void Cancel(object? sender, ConsoleCancelEventArgs e) { e.Cancel = true; stop.Cancel(); }
         Console.CancelKeyPress += Cancel;

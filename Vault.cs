@@ -7,7 +7,7 @@ sealed class SavedLogin
     public required string Refresh { get; init; }
 }
 
-enum Protection : byte { Passphrase = 1, Termux = 2 }
+enum Protection : byte { Passphrase = 1, Termux = 2, Managed = 3 }
 
 // One writer owns the whole refresh-token lifetime, including the network exchange.
 sealed class Vault : IDisposable

@@ -1,13 +1,13 @@
 # BMW CarData MCP
 
-Ask about a BMW from Codex, Claude Code, Pi or OpenCode. One interactive .NET 10
+Ask about a BMW from Codex, Claude Code, Pi or OpenCode. One interactive .NET 11
 process holds the BMW session. Read-only MCP tools connect to it locally.
 Independent project. Device login, vehicle lookup, container creation and
 odometer retrieval have been tested with a live BMW account.
 
 ## Try it without BMW
 
-Install the .NET 10 or 11 SDK and the .NET 10 runtime. From the repository root run
+Install the .NET 11 SDK on Linux or macOS. From the repository root run
 
 ```sh
 dotnet restore --locked-mode
@@ -15,7 +15,7 @@ dotnet publish --no-restore -c Release -o bin/local
 python3 tests/smoke.py ./bmw-mcp demo
 ```
 
-On Linux and macOS the included launcher resolves dotnet through PATH. On Windows use bin/local/bmw-mcp.exe directly. Python 3 is only for the test. [Register your client](clients.md) with the
+On Linux and macOS the included launcher resolves dotnet through PATH. Python 3 is only for the test. [Register your client](clients.md) with the
 absolute path to the executable. Running the stdio server directly waits for
 an MCP client on stdin.
 
@@ -49,10 +49,14 @@ an MCP client on stdin.
 
 ## Saved logins
 
+For Linux Secret Service, macOS Keychain and managed deployment secrets, see
+[managed vault setup](SECURITY.md#managed-vault-keys-on-linux-and-macos).
+
+
 - On Termux with Termux:API, `login` uses Android Keystore. The same Android
   app user can resume access without another prompt. To require a local
   passphrase each time, use `./bmw-mcp login --passphrase`.
-- On other platforms, choose a strong, unique local passphrase of at least
+- On Linux and macOS, choose a strong, unique local passphrase of at least
   16 characters. Keep it in a password manager. It never goes to BMW.
 - One local account per OS profile. Stop the broker before changing accounts,
   creating containers or logging out. The lock protects against conflicting
@@ -119,3 +123,8 @@ A Cloudflare Tunnel alone does not provide those controls.
 Run `python3 tests/smoke.py` after a Debug build and
 `dotnet run --project tests/Contract.csproj` for simulated OAuth, REST,
 privacy and local pipe tests. CI uses synthetic data only.
+
+CI runs on .NET 11. After a locked restore of `tests/Contract.csproj`,
+run `python3 tests/audit.py` to check direct and transitive NuGet packages
+for both projects. Run `python3 tests/mutate.py` to verify that the tests
+detect nine intentional regressions in an isolated temporary checkout.

@@ -5,3 +5,7 @@ obj/
 *.local
 *.log
 TestResults/
+
+.dev.vars*
+.vercel/
+.wrangler/

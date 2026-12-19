@@ -17,13 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {job: 'test (10)', sdk: '10', os: ubuntu-latest}
-          - {job: 'test (11)', sdk: '11', os: ubuntu-latest}
-          - {job: 'platform-behavior (macos-latest)', sdk: '10', os: macos-latest}
-          - {job: 'platform-behavior (windows-latest)', sdk: '10', os: windows-latest}
-          - {job: audit, sdk: '10', os: ubuntu-latest}
-          - {job: coverage, sdk: '10', os: ubuntu-latest}
-          - {job: mutants, sdk: '10', os: ubuntu-latest}
+          - {job: vulnerabilities, os: ubuntu-latest}
+          - {job: 'test (11)', os: ubuntu-latest}
+          - {job: 'platform-behavior (macos-latest)', os: macos-latest}
+          - {job: secrets, os: ubuntu-latest}
+          - {job: audit, os: ubuntu-latest}
+          - {job: coverage, os: ubuntu-latest}
+          - {job: mutants, os: ubuntu-latest}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:
@@ -35,27 +35,28 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
-          dotnet-version: |
-            10.0.x
-            ${{ matrix.sdk }}.0.x
+          dotnet-version: 11.0.x
       - run: |
-          echo '{"sdk":{"version":"${{ matrix.sdk }}.0.100","rollForward":"latestFeature"}}' > global.json
-          dotnet restore --locked-mode -p:NuGetAuditMode=all -warnaserror
-          dotnet build --no-restore -warnaserror
+          dotnet restore tests/Contract.csproj --locked-mode -p:NuGetAuditMode=all -p:NuGetAuditLevel=low -warnaserror
+          dotnet build tests/Contract.csproj --no-restore -warnaserror
+      - if: matrix.job == 'vulnerabilities'
+        run: python3 tests/audit.py
+      - if: matrix.job == 'secrets'
+        run: |
+          dotnet run --no-build --project tests/Contract.csproj -- managed
+          python3 tests/headless.py
       - if: matrix.job == 'mutants'
         run: python3 tests/mutate.py
       - if: matrix.job == 'coverage'
         run: |
-          dotnet tool install --tool-path ./bin/tools dotnet-coverage --version 18.12.0
-          dotnet restore tests/Contract.csproj --locked-mode -warnaserror
-          dotnet build tests/Contract.csproj --no-restore -warnaserror
+          dotnet tool install --tool-path ./bin/tools dotnet-coverage --version 18.12.0 --allow-roll-forward
           ./bin/tools/dotnet-coverage collect -f cobertura -o coverage.xml "bash tests/coverage.sh"
           python3 tests/coverage_gate.py
-      - if: matrix.job != 'coverage' && matrix.job != 'mutants' && matrix.job != 'audit'
+      - if: matrix.job == 'test (11)' || matrix.os == 'macos-latest'
         run: |
           python3 tests/smoke.py
-          dotnet restore tests/Contract.csproj --locked-mode -warnaserror
-          dotnet run --project tests/Contract.csproj --no-restore
+          dotnet run --project tests/Contract.csproj --no-build
+          python3 tests/headless.py
   workflows:
     runs-on: ubuntu-latest
     timeout-minutes: 10

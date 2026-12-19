@@ -4,16 +4,17 @@ using System.Text.Json;
 
 try
 {
+    if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) throw new Failure("Use Linux or macOS.");
     switch (args)
     {
         case ["demo"]: await Tools.Run(Demo); break;
         case ["serve"]: await Tools.Run(new Broker().Fetch); break;
-        case ["login"] or ["login", "--passphrase"] or ["logout"]:
-        case ["connect"] or ["connect", "--sensitive"] or ["create-container", _]:
+        case ["login"] or ["login", "--passphrase"] or ["login", "--managed"] or ["logout"]:
+        case ["connect"] or ["connect", "--sensitive"] or ["connect", "--headless"] or ["create-container", _]:
             await Connect.Run(args, CancellationToken.None);
             break;
         default:
-            Console.Error.WriteLine("Usage: bmw-mcp demo | serve | login [--passphrase] | logout | connect [--sensitive] | create-container FILE");
+            Console.Error.WriteLine("Usage: bmw-mcp demo | serve | login [--passphrase|--managed] | logout | connect [--sensitive|--headless] | create-container FILE");
             return 2;
     }
     return 0;

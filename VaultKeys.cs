@@ -11,7 +11,13 @@ static class VaultKeys
     public static bool HasTermux => OperatingSystem.IsLinux() && File.Exists(Tool);
 
     public static byte[] Unlock(Protection mode, byte[] salt) =>
-        mode == Protection.Termux ? Android(salt, false) : Password(salt, false);
+        mode switch
+        {
+            Protection.Termux => Android(salt, false),
+            Protection.Passphrase => Password(salt, false),
+            Protection.Managed => ManagedKey.Load(salt),
+            _ => throw new Failure("Unknown login protection.")
+        };
 
     static int ReadHidden(string prompt, Span<char> input)
     {

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Read an existing key from the signed-in desktop user's secret store.
+set -eu
+set +x
+case "$*" in
+  'login'|'connect'|'connect --sensitive'|'connect --headless') ;;
+  *) echo 'Usage: bmw-keychain login | connect [--sensitive|--headless]' >&2; exit 2 ;;
+esac
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "$(uname -s)" in
+  Darwin) BMW_MCP_VAULT_KEY=$(/usr/bin/security find-generic-password -s bmw-cardata-mcp -a vault -w) ;;
+  Linux) BMW_MCP_VAULT_KEY=$(/usr/bin/secret-tool lookup service bmw-cardata-mcp account vault) ;;
+  *) exit 2 ;;
+esac
+export BMW_MCP_VAULT_KEY
+if [ "$1" = login ]; then set -- login --managed; fi
+exec "$root/bmw-mcp" "$@"

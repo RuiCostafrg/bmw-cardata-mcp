@@ -1,7 +1,7 @@
 # Connect a client
 
 Build the binary using the [quick start](README.md). Replace the path below
-with your absolute executable path. On Windows include the .exe suffix.
+with your absolute executable path.
 Register only the clients you trust with vehicle data. All four clients launch a
 local stdio process. They can share a single interactive BMW session under the
 same OS user on the same host. Remote containers have separate pipe namespaces.

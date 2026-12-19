@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 
+if (args is ["managed"]) { ManagedContract.Run(); return; }
+ManagedContract.Run();
 using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(45));
 var ct = stop.Token;
 var mock = new Mock();
@@ -17,7 +19,7 @@ var session = new Session(bmw, vin, false, clock);
 var live = new Session(bmw, vin, true, clock);
 var query = new Query("telemetry", "ABC1234567890");
 var filtered = await session.Read(query, ct);
-Check(filtered.Contains("travelledDistance") && !filtered.Contains("latitude"));
+if (!filtered.Contains("travelledDistance") || filtered.Contains("latitude")) throw new Exception("Telemetry privacy failed");
 Check(await session.Read(query, ct) == filtered && mock.Reads == 2);
 Check((await live.Read(query, ct)).Contains("latitude"));
 Check(!(await session.Read(new("vehicle"), ct)).Contains(vin));
@@ -32,7 +34,7 @@ Check(mock.Refreshed);
 Check(Encoding.UTF8.GetByteCount("/data/data/com.termux/files/usr/var/lib/proot-distro/containers/ubuntu/rootfs/tmp/CoreFxPipe_" + Broker.DefaultName) < 108);
 Check(PipeIdentity.Matches(12345, 12345, () => throw new Exception()));
 Check(PipeIdentity.Matches(12345, 0, () => 12345));
-Check(!PipeIdentity.Matches(12345, 0, () => 12346));
+if (PipeIdentity.Matches(12345, 0, () => 12346)) throw new Exception("Virtual root accepted");
 Check(!PipeIdentity.Matches(12345, 0, () => null));
 Check(!PipeIdentity.Matches(12345, 12346, () => 12345));
 if (OperatingSystem.IsLinux())

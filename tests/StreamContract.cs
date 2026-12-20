@@ -52,7 +52,7 @@ static class StreamContract
         var query = new Query("telemetry", "ABC1234567890");
         const string distance = "vehicle.vehicle.travelledDistance";
         const string location = "vehicle.cabin.infotainment.navigation.currentLocation.latitude";
-        void Send(string value, int minutes = 0, string vin = Mock.Vin)
+        void Send(string value, double minutes = 0, string vin = Mock.Vin)
         {
             var stamp = clock.GetUtcNow().AddMinutes(minutes);
             var payload = new JsonObject
@@ -66,11 +66,36 @@ static class StreamContract
             };
             stream.Receive(new(Encoding.UTF8.GetBytes(payload.ToJsonString())));
         }
-        stream.Receive(new("{"u8.ToArray()));
-        Send("wrong", vin: "WBA00000000000001");
-        Send("old", -10);
-        Send("future", 1);
-        Send("expires-during-request", -9);
+        var originalError = Console.Error;
+        using var diagnostics = new StringWriter();
+        try
+        {
+            Console.SetError(diagnostics);
+            try
+            {
+                Streaming.ConfirmSubscription(MQTTnet.MqttClientSubscribeResultCode.UnspecifiedError);
+                throw new Exception("Rejected subscription accepted");
+            }
+            catch (Failure) { }
+            stream.Receive(new("{"u8.ToArray()));
+            Send("wrong", vin: "WBA00000000000001");
+            Send("old", -10);
+            Send("future", 1);
+            Check(diagnostics.ToString() == "");
+            Streaming.ConfirmSubscription(MQTTnet.MqttClientSubscribeResultCode.GrantedQoS0);
+            Send("first-" + Mock.Vin, -9.5);
+            Send("expires-during-request", -9);
+            Send("duplicate", -9);
+            Streaming.ReportRetry(true, 5);
+            Streaming.ReportRetry(false, 10);
+            Check(diagnostics.ToString() == string.Join(Environment.NewLine,
+                "BMW MQTT subscription granted.",
+                "BMW MQTT accepted the first fresh field.",
+                "BMW MQTT stream disconnected. Retrying in 5s with REST fallback.",
+                "BMW MQTT stream unavailable. Retrying in 10s with REST fallback.",
+                "Check streaming subscription and login scope.", ""));
+        }
+        finally { Console.SetError(originalError); }
         mock.OnRead = () => clock.Offset += TimeSpan.FromMinutes(1);
         var initial = await session.Read(query, ct);
         mock.OnRead = null;

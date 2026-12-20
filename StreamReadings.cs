@@ -31,11 +31,14 @@ sealed class StreamReadings(string vin, bool sensitive, TimeProvider clock)
                 var field = new JsonObject { ["timestamp"] = stamp, ["value"] = JsonValue.Create(value.Clone()) };
                 if (item.Value.TryGetProperty("unit", out var unit) && unit.ValueKind == JsonValueKind.String &&
                     unit.GetString() is { Length: <= 64 } label) field["unit"] = label;
+                bool first;
                 lock (latest)
                 {
                     if (latest.TryGetValue(key, out var old) ? old.Timestamp >= stamp : latest.Count >= 1024) continue;
+                    first = latest.Count == 0;
                     latest[key] = (stamp, field);
                 }
+                if (first) Console.Error.WriteLine("BMW MQTT accepted the first fresh field.");
             }
         }
         catch (JsonException) { }

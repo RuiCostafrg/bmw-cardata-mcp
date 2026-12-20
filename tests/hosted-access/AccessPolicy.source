@@ -1,0 +1,536 @@
+namespace HostedAccess;
+
+// This prototype deliberately accepts only synthetic identifiers. A production
+// adapter must map verified token claims onto these types at the auth boundary.
+internal static class Guard
+{
+    public static string Id(string value, string parameter)
+    {
+        ArgumentNullException.ThrowIfNull(value, parameter);
+        if (value.Length is 0 or > 128 || !value.All(IsIdChar))
+            throw new ArgumentException(
+                "Use a synthetic identifier of 1-128 ASCII letters, digits, '-' or '_'.", parameter);
+        return value;
+    }
+
+    public static string Resource(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        if (value.Length is 0 or > 64 || !value.All(IsResourceChar))
+            throw new ArgumentException(
+                "Use a resource name of 1-64 ASCII letters, digits, '-', '_' or '.'.", nameof(value));
+        return value;
+    }
+
+    private static bool IsIdChar(char c) => char.IsAsciiLetterOrDigit(c) || c is '-' or '_';
+
+    private static bool IsResourceChar(char c) => IsIdChar(c) || c == '.';
+}
+
+public sealed record AccountId
+{
+    private AccountId(string value) => Value = value;
+
+    public string Value { get; }
+
+    public static AccountId Synthetic(string value) => new(Guard.Id(value, nameof(AccountId)));
+
+    public override string ToString() => Value;
+}
+
+public sealed record PrincipalId
+{
+    private PrincipalId(string value) => Value = value;
+
+    public string Value { get; }
+
+    public static PrincipalId Synthetic(string value) => new(Guard.Id(value, nameof(PrincipalId)));
+
+    public override string ToString() => Value;
+}
+
+public sealed record VehicleId
+{
+    private VehicleId(string value) => Value = value;
+
+    public string Value { get; }
+
+    public static VehicleId Synthetic(string value) => new(Guard.Id(value, nameof(VehicleId)));
+
+    public override string ToString() => Value;
+}
+
+public sealed record ContainerId
+{
+    private ContainerId(string value) => Value = value;
+
+    public string Value { get; }
+
+    public static ContainerId Synthetic(string value) => new(Guard.Id(value, nameof(ContainerId)));
+
+    public override string ToString() => Value;
+}
+
+public sealed class AuthenticationFailedException(string message) : Exception(message);
+
+/// <summary>
+/// The only way to obtain a <see cref="VerifiedPrincipal"/> in this prototype.
+/// Production replaces this with an OIDC/JWT verifier and maps the verified
+/// issuer/audience/subject/tenant claims into these two values.
+/// </summary>
+public sealed class SyntheticIdentityProvider
+{
+    private readonly Dictionary<string, VerifiedPrincipal> tokens = new(StringComparer.Ordinal);
+
+    public SyntheticIdentityProvider Enroll(string syntheticToken, AccountId account, PrincipalId principal)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(syntheticToken);
+        if (syntheticToken.Length > 128)
+            throw new ArgumentException("Synthetic tokens are at most 128 characters.", nameof(syntheticToken));
+        tokens[syntheticToken] = new VerifiedPrincipal(account, principal);
+        return this;
+    }
+
+    public VerifiedPrincipal Verify(string syntheticToken)
+    {
+        ArgumentNullException.ThrowIfNull(syntheticToken);
+        return tokens.TryGetValue(syntheticToken, out var principal)
+            ? principal
+            : throw new AuthenticationFailedException("The synthetic principal is not verified.");
+    }
+}
+
+/// <summary>
+/// Account and principal come only from the verified identity. Callers must not
+/// build this from request headers, query parameters or tool arguments.
+/// </summary>
+public sealed class VerifiedPrincipal
+{
+    internal VerifiedPrincipal(AccountId account, PrincipalId principal)
+    {
+        Account = account ?? throw new ArgumentNullException(nameof(account));
+        Principal = principal ?? throw new ArgumentNullException(nameof(principal));
+    }
+
+    public AccountId Account { get; }
+
+    public PrincipalId Principal { get; }
+
+    public override string ToString() => $"{Account}/{Principal}";
+}
+
+public enum MappingKind
+{
+    Primary,
+    Secondary
+}
+
+public enum MappingState
+{
+    Active,
+    Revoked
+}
+
+public sealed record VehicleMapping(
+    AccountId Account,
+    PrincipalId Principal,
+    VehicleId Vehicle,
+    MappingKind Kind,
+    MappingState State,
+    DateTimeOffset ValidFrom,
+    DateTimeOffset? ExpiresAt);
+
+public sealed record ContainerMapping(
+    AccountId Account,
+    PrincipalId Principal,
+    VehicleId Vehicle,
+    ContainerId Container,
+    MappingState State,
+    DateTimeOffset ValidFrom,
+    DateTimeOffset? ExpiresAt);
+
+public enum DenyReason
+{
+    None = 0,
+    MissingVehicleMapping,
+    WrongPrincipal,
+    AmbiguousMapping,
+    VehicleNotPrimary,
+    VehicleRevoked,
+    VehicleExpired,
+    VehicleNotYetValid,
+    MissingContainerMapping,
+    ContainerRevoked,
+    ContainerExpired,
+    ContainerNotYetValid
+}
+
+public sealed class AccessGrant
+{
+    internal AccessGrant(
+        AccountId account,
+        PrincipalId principal,
+        VehicleId vehicle,
+        ContainerId container,
+        DateTimeOffset authorizedAt)
+    {
+        Account = account;
+        Principal = principal;
+        Vehicle = vehicle;
+        Container = container;
+        AuthorizedAt = authorizedAt;
+    }
+
+    public AccountId Account { get; }
+
+    public PrincipalId Principal { get; }
+
+    public VehicleId Vehicle { get; }
+
+    public ContainerId Container { get; }
+
+    public DateTimeOffset AuthorizedAt { get; }
+
+    public override string ToString() => $"{Account}/{Principal}/{Vehicle}/{Container}";
+}
+
+public sealed class AccessDecision
+{
+    private AccessDecision(AccessGrant? grant, DenyReason reason)
+    {
+        Grant = grant;
+        Reason = reason;
+    }
+
+    public AccessGrant? Grant { get; }
+
+    public DenyReason Reason { get; }
+
+    public bool Allowed => Grant is not null;
+
+    public static AccessDecision Allow(AccessGrant grant) =>
+        new(grant ?? throw new ArgumentNullException(nameof(grant)), DenyReason.None);
+
+    public static AccessDecision Deny(DenyReason reason) =>
+        reason == DenyReason.None
+            ? throw new ArgumentException("A denial must have a reason.", nameof(reason))
+            : new(null, reason);
+}
+
+public sealed class MappingStore
+{
+    private readonly List<VehicleMapping> vehicles = [];
+    private readonly List<ContainerMapping> containers = [];
+
+    public void Add(VehicleMapping mapping) =>
+        vehicles.Add(mapping ?? throw new ArgumentNullException(nameof(mapping)));
+
+    public void Add(ContainerMapping mapping) =>
+        containers.Add(mapping ?? throw new ArgumentNullException(nameof(mapping)));
+
+    public IReadOnlyList<VehicleMapping> Vehicles(AccountId account, VehicleId vehicle) =>
+        vehicles.Where(m => m.Account == account && m.Vehicle == vehicle).ToArray();
+
+    public IReadOnlyList<ContainerMapping> Containers(
+        AccountId account,
+        VehicleId vehicle,
+        ContainerId container) =>
+        containers
+            .Where(m => m.Account == account && m.Vehicle == vehicle && m.Container == container)
+            .ToArray();
+
+    public bool RevokeVehicle(AccountId account, PrincipalId principal, VehicleId vehicle)
+    {
+        var index = vehicles.FindIndex(
+            m => m.Account == account && m.Principal == principal && m.Vehicle == vehicle);
+        if (index < 0) return false;
+        vehicles[index] = vehicles[index] with { State = MappingState.Revoked };
+        return true;
+    }
+
+    public bool RevokeContainer(
+        AccountId account,
+        PrincipalId principal,
+        VehicleId vehicle,
+        ContainerId container)
+    {
+        var index = containers.FindIndex(
+            m => m.Account == account
+                && m.Principal == principal
+                && m.Vehicle == vehicle
+                && m.Container == container);
+        if (index < 0) return false;
+        containers[index] = containers[index] with { State = MappingState.Revoked };
+        return true;
+    }
+}
+
+/// <summary>
+/// Fail-closed authorization for one hosted request. The caller supplies a
+/// verified principal plus vehicle and container selectors. Both selectors
+/// must have an explicit, live binding to that principal.
+/// </summary>
+public sealed class HostedAccessPolicy
+{
+    private readonly MappingStore mappings;
+
+    public HostedAccessPolicy(MappingStore mappings) =>
+        this.mappings = mappings ?? throw new ArgumentNullException(nameof(mappings));
+
+    public AccessDecision Authorize(
+        VerifiedPrincipal principal,
+        VehicleId vehicle,
+        ContainerId container,
+        DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(vehicle);
+        ArgumentNullException.ThrowIfNull(container);
+
+        var vehicleCandidates = mappings.Vehicles(principal.Account, vehicle);
+        if (vehicleCandidates.Count == 0)
+            return AccessDecision.Deny(DenyReason.MissingVehicleMapping);
+
+        var vehicleForPrincipal = vehicleCandidates
+            .Where(m => m.Principal == principal.Principal)
+            .ToArray();
+        if (vehicleForPrincipal.Length == 0)
+            return AccessDecision.Deny(DenyReason.WrongPrincipal);
+
+        // A secondary mapping never grants access. BMW's PRIMARY marker is the
+        // only mapping kind this policy accepts, and it must be unambiguous.
+        var primary = vehicleForPrincipal.Where(m => m.Kind == MappingKind.Primary).ToArray();
+        if (primary.Length == 0)
+            return AccessDecision.Deny(DenyReason.VehicleNotPrimary);
+        if (primary.Length > 1)
+            return AccessDecision.Deny(DenyReason.AmbiguousMapping);
+
+        var vehicleDenial = Validate(
+            primary[0].State,
+            primary[0].ValidFrom,
+            primary[0].ExpiresAt,
+            now,
+            isVehicle: true);
+        if (vehicleDenial != DenyReason.None)
+            return AccessDecision.Deny(vehicleDenial);
+
+        var containerCandidates = mappings.Containers(principal.Account, vehicle, container);
+        if (containerCandidates.Count == 0)
+            return AccessDecision.Deny(DenyReason.MissingContainerMapping);
+
+        var containerForPrincipal = containerCandidates
+            .Where(m => m.Principal == principal.Principal)
+            .ToArray();
+        if (containerForPrincipal.Length == 0)
+            return AccessDecision.Deny(DenyReason.WrongPrincipal);
+        if (containerForPrincipal.Length > 1)
+            return AccessDecision.Deny(DenyReason.AmbiguousMapping);
+
+        var containerDenial = Validate(
+            containerForPrincipal[0].State,
+            containerForPrincipal[0].ValidFrom,
+            containerForPrincipal[0].ExpiresAt,
+            now,
+            isVehicle: false);
+        if (containerDenial != DenyReason.None)
+            return AccessDecision.Deny(containerDenial);
+
+        return AccessDecision.Allow(
+            new AccessGrant(principal.Account, principal.Principal, vehicle, container, now));
+    }
+
+    private static DenyReason Validate(
+        MappingState state,
+        DateTimeOffset validFrom,
+        DateTimeOffset? expiresAt,
+        DateTimeOffset now,
+        bool isVehicle)
+    {
+        if (state == MappingState.Revoked)
+            return isVehicle ? DenyReason.VehicleRevoked : DenyReason.ContainerRevoked;
+        if (now < validFrom)
+            return isVehicle ? DenyReason.VehicleNotYetValid : DenyReason.ContainerNotYetValid;
+        if (expiresAt is { } expiry && now >= expiry)
+            return isVehicle ? DenyReason.VehicleExpired : DenyReason.ContainerExpired;
+        return DenyReason.None;
+    }
+}
+
+public enum CacheStatus
+{
+    Miss,
+    Hit,
+    Expired
+}
+
+public readonly record struct CacheLookup(CacheStatus Status, string? Payload)
+{
+    public static CacheLookup Miss => new(CacheStatus.Miss, null);
+
+    public static CacheLookup Expired => new(CacheStatus.Expired, null);
+}
+
+/// <summary>
+/// Cache keys contain account, principal, vehicle, container and resource.
+/// A request can therefore never address another account's or principal's
+/// entry, even when vehicle and container identifiers are identical.
+/// </summary>
+public sealed class ScopedResponseCache
+{
+    private readonly Dictionary<CacheScope, Entry> entries = [];
+
+    public CacheLookup Lookup(
+        AccessGrant grant,
+        string resource,
+        DateTimeOffset now,
+        TimeSpan timeToLive)
+    {
+        ArgumentNullException.ThrowIfNull(grant);
+        var scope = CacheScope.For(grant, resource);
+        if (!entries.TryGetValue(scope, out var entry))
+            return CacheLookup.Miss;
+        if (now - entry.RetrievedAt >= timeToLive)
+            return CacheLookup.Expired;
+        return new CacheLookup(CacheStatus.Hit, entry.Payload);
+    }
+
+    public void Store(
+        AccessGrant grant,
+        string resource,
+        string payload,
+        DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(grant);
+        ArgumentNullException.ThrowIfNull(payload);
+        entries[CacheScope.For(grant, resource)] = new Entry(now, payload);
+    }
+
+    /// <summary>Drops every resource cached for this principal's binding.</summary>
+    public void Invalidate(
+        AccountId account,
+        PrincipalId principal,
+        VehicleId vehicle,
+        ContainerId container)
+    {
+        var stale = entries.Keys
+            .Where(k => k.Account == account
+                && k.Principal == principal
+                && k.Vehicle == vehicle
+                && k.Container == container)
+            .ToArray();
+        foreach (var key in stale)
+            entries.Remove(key);
+    }
+
+    public int Count => entries.Count;
+
+    private readonly record struct CacheScope(
+        AccountId Account,
+        PrincipalId Principal,
+        VehicleId Vehicle,
+        ContainerId Container,
+        string Resource)
+    {
+        public static CacheScope For(AccessGrant grant, string resource) =>
+            new(
+                grant.Account,
+                grant.Principal,
+                grant.Vehicle,
+                grant.Container,
+                Guard.Resource(resource));
+    }
+
+    private sealed record Entry(DateTimeOffset RetrievedAt, string Payload);
+}
+
+public interface IVehicleDataSource
+{
+    string Read(AccessGrant grant, string resource, DateTimeOffset now);
+}
+
+/// <summary>
+/// Synthetic stand-in for a BMW-backed reader. It never performs network I/O
+/// and returns only identifiers already present in the authorized grant.
+/// </summary>
+public sealed class SyntheticVehicleDataSource : IVehicleDataSource
+{
+    private int reads;
+
+    public int Reads => reads;
+
+    public string Read(AccessGrant grant, string resource, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(grant);
+        Interlocked.Increment(ref reads);
+        return $"synthetic:{grant.Account}:{grant.Principal}:{grant.Vehicle}:{grant.Container}:{Guard.Resource(resource)}";
+    }
+}
+
+public enum ReadSource
+{
+    Denied,
+    Cache,
+    Source
+}
+
+public sealed record ReadResult(
+    bool Allowed,
+    DenyReason Reason,
+    string? Payload,
+    ReadSource Source,
+    CacheStatus CacheStatus)
+{
+    public static ReadResult Denied(DenyReason reason) =>
+        new(false, reason, null, ReadSource.Denied, CacheStatus.Miss);
+}
+
+/// <summary>
+/// Authorizes before touching the cache or the data source. A denied request
+/// also invalidates that principal's cached entries for the requested binding,
+/// so a later re-grant cannot serve data cached before revocation or expiry.
+/// </summary>
+public sealed class HostedAccessService
+{
+    private readonly HostedAccessPolicy policy;
+    private readonly ScopedResponseCache cache;
+    private readonly IVehicleDataSource source;
+    private readonly TimeSpan cacheTimeToLive;
+
+    public HostedAccessService(
+        HostedAccessPolicy policy,
+        ScopedResponseCache cache,
+        IVehicleDataSource source,
+        TimeSpan cacheTimeToLive)
+    {
+        this.policy = policy ?? throw new ArgumentNullException(nameof(policy));
+        this.cache = cache ?? throw new ArgumentNullException(nameof(cache));
+        this.source = source ?? throw new ArgumentNullException(nameof(source));
+        if (cacheTimeToLive <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(cacheTimeToLive));
+        this.cacheTimeToLive = cacheTimeToLive;
+    }
+
+    public ReadResult Read(
+        VerifiedPrincipal principal,
+        VehicleId vehicle,
+        ContainerId container,
+        string resource,
+        DateTimeOffset now)
+    {
+        var decision = policy.Authorize(principal, vehicle, container, now);
+        if (!decision.Allowed)
+        {
+            cache.Invalidate(principal.Account, principal.Principal, vehicle, container);
+            return ReadResult.Denied(decision.Reason);
+        }
+
+        var grant = decision.Grant!;
+        var lookup = cache.Lookup(grant, resource, now, cacheTimeToLive);
+        if (lookup.Status == CacheStatus.Hit)
+            return new ReadResult(true, DenyReason.None, lookup.Payload, ReadSource.Cache, lookup.Status);
+
+        var payload = source.Read(grant, resource, now);
+        cache.Store(grant, resource, payload, now);
+        return new ReadResult(true, DenyReason.None, payload, ReadSource.Source, lookup.Status);
+    }
+}

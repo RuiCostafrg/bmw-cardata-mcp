@@ -70,7 +70,8 @@ static class Connect
         else await bmw.LoginAsync((url, code) => Console.Error.WriteLine($"Open {url.AbsoluteUri} and enter {code} privately."), ct);
         if (login)
         {
-            Console.Error.WriteLine("Encrypted login saved. Run bmw-mcp connect to start the broker.");
+            var command = stream ? "connect --stream" : "connect";
+            Console.Error.WriteLine($"Encrypted login saved. Run bmw-mcp {command} to start the broker.");
             return;
         }
         if (fields != null)

@@ -57,7 +57,10 @@ static class StreamContract
         Send("wrong", vin: "WBA00000000000001");
         Send("old", -10);
         Send("future", 1);
+        Send("expires-during-request", -9);
+        mock.OnRead = () => clock.Offset += TimeSpan.FromMinutes(1);
         var initial = await session.Read(query, ct);
+        mock.OnRead = null;
         Check(!initial.Contains("mqtt") && mock.Reads == 1);
         clock.Offset = TimeSpan.FromMinutes(11);
         Send("new-" + Mock.Vin);
@@ -71,6 +74,16 @@ static class StreamContract
         Check(stream.Snapshot(newer.AsObject(), clock.GetUtcNow()) == null);
         clock.Offset += TimeSpan.FromMinutes(10);
         Check(!(await session.Read(query, ct)).Contains("mqtt") && mock.Reads == 2);
+        mock.Forbidden = true;
+        clock.Offset += TimeSpan.FromMinutes(11);
+        for (int i = 0; i < 2; i++)
+        {
+            try { await session.Read(query, ct); throw new Exception("Denied container served"); }
+            catch (Failure e) when (e.Status == 403) { }
+            Send("after-denial");
+        }
+        mock.Forbidden = false;
+        Check((await session.Read(query, ct)).Contains("after-denial") && mock.Reads == 5);
         mock.Limited = true;
         clock.Offset += TimeSpan.FromMinutes(11);
         for (int i = 0; i < 2; i++)
@@ -78,15 +91,16 @@ static class StreamContract
             try { await session.Read(query, ct); throw new Exception("Expected quota failure"); }
             catch (Failure) { }
         }
-        Check(mock.Reads == 3);
+        Check(mock.Reads == 6);
         Send("after-quota");
-        Check((await session.Read(query, ct)).Contains("after-quota") && mock.Reads == 3);
+        Check((await session.Read(query, ct)).Contains("after-quota") && mock.Reads == 6);
         clock.Offset = TimeSpan.FromHours(1);
         Check((await bmw.StreamCredentials(ct)).Password == "mqtt-next");
         mock.RefreshError = "invalid_grant";
         clock.Offset += TimeSpan.FromHours(1);
         try { await bmw.StreamCredentials(ct); throw new Exception("Expected revocation"); }
         catch (Failure) { }
+        Check(bmw.Revoked.IsCancellationRequested);
         Send("revoked");
         try { await session.Read(query, ct); throw new Exception("Revoked stream served"); }
         catch (Failure e) { Check(e.Message.Contains("revoked")); }

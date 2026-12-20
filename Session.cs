@@ -65,7 +65,16 @@ sealed class Session(Bmw bmw, string vin, bool sensitive, TimeProvider clock, St
             if (saved.Fresh(now)) return saved.Value;
         }
         var path = endpoint == "containers" ? endpoint : $"vehicles/{vin}/{endpoint}";
-        var data = await bmw.Request(path, ct);
+        JsonNode data;
+        try { data = await bmw.Request(path, ct); }
+        catch (Failure e) when (e.Status is 400 or 401 or 403 or 404 or 410)
+        {
+            // A refused or missing container must earn a new baseline. Keep it on quota errors.
+            cache.Remove(endpoint);
+            throw;
+        }
+        now = clock.GetUtcNow();
+        bmw.CheckAuthorization();
         if (query.Section == "containers")
         {
             var containers = data as JsonArray ?? data["containers"]!.AsArray();

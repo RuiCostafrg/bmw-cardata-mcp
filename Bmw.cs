@@ -3,7 +3,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 
-sealed class Failure(string message) : Exception(message);
+sealed class Failure(string message, int? status = null) : Exception(message)
+{
+    public int? Status { get; } = status;
+}
 
 // Only the interactive broker owns this object. Calls are serialized by the pipe listener.
 sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vault = null, bool stream = false)
@@ -18,12 +21,13 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
     public void Restore(string savedRefresh) => refresh = savedRefresh;
 
     bool pendingSave;
-    volatile bool revoked;
+    readonly CancellationTokenSource revocation = new();
+    public CancellationToken Revoked => revocation.Token;
     public Func<bool>? RetryStartupSave { get; set; }
 
     public void CheckAuthorization()
     {
-        if (revoked) throw new Failure("BMW authorization expired or was revoked. Stop the broker, run logout, then login.");
+        if (Revoked.IsCancellationRequested) throw new Failure("BMW authorization expired or was revoked. Stop the broker, run logout, then login.");
     }
 
     public async Task<(string User, string Password, TimeSpan Lifetime)> StreamCredentials(CancellationToken ct)
@@ -58,7 +62,7 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
                 idToken = gcid = null;
                 refresh = access = "";
                 expires = nextRenewal = default;
-                revoked = true;
+                revocation.Cancel();
                 try { vault?.Forget(); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or Failure)
                 {
@@ -79,7 +83,7 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
         while (await timer.WaitForNextTickAsync(ct))
         {
             try { await EnsureAccess(true, ct); }
-            catch (Failure e) when (revoked)
+            catch (Failure e) when (Revoked.IsCancellationRequested)
             {
                 Console.Error.WriteLine(e.Message);
                 return;
@@ -234,7 +238,7 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
     {
         if ((int)response.StatusCode == 429) requests = 50;
         if (!response.IsSuccessStatusCode)
-            throw new Failure($"BMW returned HTTP {(int)response.StatusCode}. Check permission, quota and data availability.");
+            throw new Failure($"BMW returned HTTP {(int)response.StatusCode}. Check permission, quota and data availability.", (int)response.StatusCode);
         if (path.EndsWith("/image", StringComparison.Ordinal))
             return new JsonObject { ["base64"] = Convert.ToBase64String(await response.Content.ReadAsByteArrayAsync(ct)) };
         return JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)) ?? throw new Failure("No BMW data.");

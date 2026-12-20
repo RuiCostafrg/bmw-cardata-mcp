@@ -81,7 +81,8 @@ sealed class Clock : TimeProvider
 sealed class Mock : HttpMessageHandler
 {
     public const string Vin = "WBA00000000000000";
-    public bool Streaming, Limited;
+    public bool Streaming, Limited, Forbidden;
+    public Action? OnRead;
     public int Reads;
     public bool Refreshed;
     public string? RefreshError;
@@ -132,6 +133,8 @@ sealed class Mock : HttpMessageHandler
         }
         if (req.Method != HttpMethod.Get) throw new Exception("Unexpected write");
         Reads++;
+        OnRead?.Invoke();
+        if (Forbidden) return new HttpResponseMessage(HttpStatusCode.Forbidden);
         if (Limited) return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
         return url.Segments.Last() switch
         {

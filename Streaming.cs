@@ -18,8 +18,10 @@ static class Streaming
         new MqttClientSubscribeOptionsBuilder()
             .WithTopicFilter(topic, MqttQualityOfServiceLevel.AtMostOnce).Build();
 
-    public static async Task Run(Bmw bmw, string vin, StreamReadings readings, CancellationToken ct)
+    public static async Task Run(Bmw bmw, string vin, StreamReadings readings, CancellationToken shutdown)
     {
+        using var lifetimeStop = CancellationTokenSource.CreateLinkedTokenSource(shutdown, bmw.Revoked);
+        var ct = lifetimeStop.Token;
         var factory = new MqttClientFactory();
         int delay = 5;
         while (!ct.IsCancellationRequested)
@@ -37,7 +39,7 @@ static class Streaming
                 client.ApplicationMessageReceivedAsync += e =>
                 {
                     var message = e.ApplicationMessage;
-                    if (message.Topic == topic && !message.Retain)
+                    if (!renewal.IsCancellationRequested && message.Topic == topic && !message.Retain)
                         readings.Receive(message.Payload);
                     return Task.CompletedTask;
                 };

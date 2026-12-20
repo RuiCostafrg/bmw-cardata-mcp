@@ -1,0 +1,58 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
+using MQTTnet;
+using MQTTnet.Channel;
+using SharpFlare;
+using SharpFlare.Bindings;
+
+[Worker]
+public sealed class Worker : WorkerEntrypoint
+{
+    sealed class Provider : IMqttClientStreamProvider, IDisposable
+    {
+        CfSocket? socket;
+        public string Stage = "before provider";
+
+        public async Task<Stream> ConnectAsync(EndPoint endpoint, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Stage = "opening TLS socket";
+            socket = await CfSocket.ConnectAsync("127.0.0.1", 18883,
+                new CfSocketOptions { SecureTransport = CfSocketSecureTransport.On });
+            Stage = "creating stream";
+            var stream = socket.AsStream();
+            Stage = "stream returned";
+            return stream;
+        }
+
+        public void Dispose() => socket?.Dispose();
+    }
+
+    public override async Task<CfResponse> FetchAsync(CfRequest request, CfEnv env, CfExecutionContext ctx)
+    {
+        if (request.Path != "/probe") return CfResponse.Empty(404);
+        using var provider = new Provider();
+        try
+        {
+            using var client = new MqttClientFactory().CreateMqttClient();
+            var options = new MqttClientOptionsBuilder()
+                .WithTcpServer("127.0.0.1", 18883)
+                .WithStreamProvider(provider)
+                .WithClientId("synthetic")
+                .Build();
+            if (options.ChannelOptions is not MqttClientTcpOptions tcp ||
+                tcp.StreamProvider != provider || tcp.TlsOptions?.UseTls == true)
+                return CfResponse.Text("invalid transport", 500);
+            await client.ConnectAsync(options, CancellationToken.None);
+            return CfResponse.Text("connected");
+        }
+        catch (Exception error)
+        {
+            return CfResponse.Text(provider.Stage + ": " + error.GetBaseException().Message, 502);
+        }
+    }
+}

@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-netwasm1.0": {
+      "MQTTnet": {
+        "type": "Direct",
+        "requested": "[5.2.0.1603, )",
+        "resolved": "5.2.0.1603",
+        "contentHash": "iNuWVo/568aRo2ExEN2qkC4J5b07ckKqt+9Uok2kIbbK7PMBsXvYiKVENPHmOBWFB5ExhlNQb/qQ8M9/IYRTdQ=="
+      },
+      "NetWasm.App.Ref": {
+        "type": "Direct",
+        "requested": "[0.16.1, )",
+        "resolved": "0.16.1",
+        "contentHash": "n+vE5jVkPb/cHA6aMUywP8fIo/V0T1uszTU9pIXlSKFDIF/vlm1dw8oPd/GVnylToxmr5t0UF0e1eTRekH7PTQ=="
+      },
+      "NetWasm.App.Runtime": {
+        "type": "Direct",
+        "requested": "[0.16.1, )",
+        "resolved": "0.16.1",
+        "contentHash": "jOlmigDSYeVDyucfbcRA/Fi2oqWHOluosim1652VfM2N+8eTjU57hxtYVSZlOrK82QncwxrHhtEkZkyv0DyR6A=="
+      },
+      "NetWasm.Compiler.Tasks": {
+        "type": "Direct",
+        "requested": "[0.16.1, )",
+        "resolved": "0.16.1",
+        "contentHash": "L7IZ2+syIoP49EtFAUWTdsiqSz1sw11ziShwBZBw9wKxSVrDX2aaHO2Q7656jtRybjCfVjHL8UiFLrDzzKT5RA=="
+      },
+      "NetWasm.Hosting": {
+        "type": "Direct",
+        "requested": "[0.16.1, )",
+        "resolved": "0.16.1",
+        "contentHash": "e2UtmOBG7C/0b+Jp1JK1oWjveufCQS+ZcmhEIvXeMGBaYS4DGS93oFoX48wFhoX4+ruWBbsJsWgD/gcuDO5ZmA=="
+      },
+      "NetWasm.Hosting.Build": {
+        "type": "Direct",
+        "requested": "[0.16.1, )",
+        "resolved": "0.16.1",
+        "contentHash": "nG8YtbctUoEgRE1QDYuKbJyaeyGfvdjTokXTbzF74i+wAxzJpBm8ww63F+r/Q2tukYS0goLy/uGeUYMGNJ8WLA=="
+      },
+      "NetWasm.HostTools.linux-arm64": {
+        "type": "Direct",
+        "requested": "[0.16.1, 0.16.1]",
+        "resolved": "0.16.1",
+        "contentHash": "vAyGyWgtFblgQrgyfkVKhr4v181+ERhTcNaG5Fo34KPcLHcxNXUV4Br0Qo+nU8x17kwK86I7gq4/0K4jEsdcXQ=="
+      },
+      "NetWasm.Ref": {
+        "type": "Direct",
+        "requested": "[0.16.1, )",
+        "resolved": "0.16.1",
+        "contentHash": "ReGpSEzD1pyHDx7tj+khLNGGtWYROU8zNZqy3x4j/tb+HRogKeQIGomelzyyZZqho0iO2ivemvu0/506eEm+rw=="
+      },
+      "NetWasm.Runtime.Pack": {
+        "type": "Direct",
+        "requested": "[0.16.1, )",
+        "resolved": "0.16.1",
+        "contentHash": "YeED1DZHFczjkcj6p/xrPKAFW4p4Fux/vst2jDb9sFbuQnSUoR3bTFJAEo5HPobg/67Q8tSSNXf+GBga3lOSTQ=="
+      },
+      "NetWasm.Runtime.Wasm32": {
+        "type": "Direct",
+        "requested": "[0.16.1, )",
+        "resolved": "0.16.1",
+        "contentHash": "uPyruRpaldwMdCwrmobWjBGPxcP0YSju2I2Xg3ir915bJlvIF5jQKGPTrs8vpGoq0+PvzMO4BAMB1Ngbxyo64g=="
+      },
+      "NetWasm.Toolchain": {
+        "type": "Direct",
+        "requested": "[0.16.1, )",
+        "resolved": "0.16.1",
+        "contentHash": "Vk+1/QUGpQdSLeh0BKtrZbd1+syZVX6QvklwOJpDifh+HLOME59+FtxYknbURjSY1MTMoUgXTWSQOV5gOcHuPg=="
+      },
+      "SharpFlare": {
+        "type": "Direct",
+        "requested": "[0.2.1, )",
+        "resolved": "0.2.1",
+        "contentHash": "48U+jbU8x7IBniZV3cnA1L7bL8dmFtT5m1PTXSV1g6a1N3Gg28nktghM+1vQaXxdivH4j6j9lz8V6HvWQx4e9w=="
+      }
+    }
+  }
+}

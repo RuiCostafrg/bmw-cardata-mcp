@@ -1,0 +1,76 @@
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using SharpFlare;
+
+[Worker]
+public sealed class Worker : WorkerEntrypoint
+{
+    const string Version = "2025-06-18";
+
+    public override async Task<CfResponse> FetchAsync(CfRequest request, CfEnv env, CfExecutionContext ctx)
+    {
+        if (request.Path != "/mcp") return CfResponse.Empty(404);
+        if (request.Headers.Get("Origin") != null) return CfResponse.Empty(403);
+        if (request.Method != "POST") return CfResponse.Empty(405).WithHeader("Allow", "POST");
+        if (request.Headers.Get("MCP-Protocol-Version") is string version && version != Version)
+            return CfResponse.Empty(400);
+
+        try
+        {
+            using var document = JsonDocument.Parse(await request.TextAsync());
+            return Dispatch(document.RootElement);
+        }
+        catch (JsonException)
+        {
+            return Error("null", -32700, "Parse error", 400);
+        }
+    }
+
+    static JsonElement Field(JsonElement obj, string key) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(key, out var value) ? value : default;
+
+    static CfResponse Error(string id, int code, string message, int status = 200) =>
+        CfResponse.Json($$$"""{"jsonrpc":"2.0","id":{{{id}}},"error":{"code":{{{code}}},"message":"{{{message}}}"}}""", status);
+
+    static CfResponse Dispatch(JsonElement rpc)
+    {
+        var method = Field(rpc, "method");
+        var key = Field(rpc, "id");
+        if (!Field(rpc, "jsonrpc").ValueEqualsSafe("2.0") || method.ValueKind != JsonValueKind.String)
+            return Error("null", -32600, "Invalid Request", 400);
+        if (key.ValueKind == JsonValueKind.Undefined) return CfResponse.Empty(202);
+        if (key.ValueKind is not (JsonValueKind.String or JsonValueKind.Number))
+            return Error("null", -32600, "Invalid Request", 400);
+
+        var id = key.GetRawText();
+        string result;
+        switch (method.GetString())
+        {
+            case "initialize":
+                result = $$$"""{"protocolVersion":"{{{Version}}}","capabilities":{"tools":{}},"serverInfo":{"name":"bmw-synthetic-proof","version":"0.1.0"}}""";
+                break;
+            case "tools/list":
+                result = """{"tools":[{"name":"bmw_demo_charge","description":"Return a synthetic BMW battery percentage.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}]}""";
+                break;
+            case "tools/call":
+                var parameters = Field(rpc, "params");
+                var args = Field(parameters, "arguments");
+                if (!Field(parameters, "name").ValueEqualsSafe("bmw_demo_charge") ||
+                    (args.ValueKind != JsonValueKind.Undefined &&
+                     (args.ValueKind != JsonValueKind.Object || args.EnumerateObject().Any())))
+                    return Error(id, -32602, "Unknown tool or invalid arguments");
+                result = """{"content":[{"type":"text","text":"Synthetic BMW battery charge: 72%"}],"isError":false}""";
+                break;
+            default:
+                return Error(id, -32601, "Method not found");
+        }
+        return CfResponse.Json($$"""{"jsonrpc":"2.0","id":{{id}},"result":{{result}} }""");
+    }
+}
+
+static class JsonFields
+{
+    public static bool ValueEqualsSafe(this JsonElement value, string expected) =>
+        value.ValueKind == JsonValueKind.String && value.ValueEquals(expected);
+}

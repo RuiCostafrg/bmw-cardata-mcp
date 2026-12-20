@@ -6,10 +6,11 @@ using System.Text.Json.Nodes;
 sealed class Failure(string message) : Exception(message);
 
 // Only the interactive broker owns this object. Calls are serialized by the pipe listener.
-sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vault = null)
+sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vault = null, bool stream = false)
 {
     const string Login = "https://customer.bmwgroup.com/gcdm/oauth/";
     const string Api = "https://api-cardata.bmwgroup.com/customers/";
+    string? gcid, idToken;
     string access = "", refresh = "";
     DateTimeOffset expires, nextRenewal;
     readonly SemaphoreSlim tokenLock = new(1, 1);
@@ -25,6 +26,22 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
         if (revoked) throw new Failure("BMW authorization expired or was revoked. Stop the broker, run logout, then login.");
     }
 
+    public async Task<(string User, string Password, TimeSpan Lifetime)> StreamCredentials(CancellationToken ct)
+    {
+        if (!stream) throw new Failure("Streaming disabled.");
+        await EnsureAccess(false, ct);
+        await tokenLock.WaitAsync(ct);
+        try
+        {
+            CheckAuthorization();
+            PersistPending();
+            if (!Guid.TryParseExact(gcid, "D", out _) || string.IsNullOrWhiteSpace(idToken))
+                throw new Failure("Streaming credentials unavailable.");
+            return (gcid!, idToken, expires - clock.GetUtcNow());
+        }
+        finally { tokenLock.Release(); }
+    }
+
     async Task<string> EnsureAccess(bool maintenance, CancellationToken ct, string? rejected = null)
     {
         await tokenLock.WaitAsync(ct);
@@ -38,6 +55,7 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
             var response = await Form("token", new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh }, ct);
             if (response["error"]?.ToString() == "invalid_grant")
             {
+                idToken = gcid = null;
                 refresh = access = "";
                 expires = nextRenewal = default;
                 revoked = true;
@@ -102,7 +120,8 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
         var verifier = Encode(RandomNumberGenerator.GetBytes(64));
         var device = await Form("device/code", new()
         {
-            ["scope"] = "authenticate_user openid cardata:api:read",
+            ["scope"] = stream ? "authenticate_user openid cardata:streaming:read cardata:api:read"
+                               : "authenticate_user openid cardata:api:read",
             ["response_type"] = "device_code",
             ["code_challenge"] = Encode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))),
             ["code_challenge_method"] = "S256"
@@ -147,6 +166,11 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
             !int.TryParse(result["expires_in"]?.ToString(), out int lifetime) || lifetime <= 90)
             throw new Failure("Incomplete token response from BMW. Try again.");
 
+        if (stream)
+        {
+            gcid = result["gcid"]?.ToString() ?? gcid;
+            idToken = result["id_token"]?.ToString();
+        }
         access = issued;
         refresh = next;
         expires = clock.GetUtcNow().AddSeconds(lifetime - 90);

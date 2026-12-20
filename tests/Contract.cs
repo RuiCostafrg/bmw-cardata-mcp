@@ -65,6 +65,7 @@ finally
 }
 Console.WriteLine("BMW simulated contract passed.");
 await VaultContract.Run();
+await StreamContract.Run();
 
 static void Check(bool ok)
 {
@@ -80,6 +81,7 @@ sealed class Clock : TimeProvider
 sealed class Mock : HttpMessageHandler
 {
     public const string Vin = "WBA00000000000000";
+    public bool Streaming, Limited;
     public int Reads;
     public bool Refreshed;
     public string? RefreshError;
@@ -95,7 +97,9 @@ sealed class Mock : HttpMessageHandler
                 .ToDictionary(x => x[0], x => WebUtility.UrlDecode(x[1]));
             if (url.AbsolutePath.EndsWith("/device/code"))
             {
-                if (form["scope"] != "authenticate_user openid cardata:api:read" || form["code_challenge_method"] != "S256") throw new Exception();
+                var expected = Streaming ? "authenticate_user openid cardata:streaming:read cardata:api:read"
+                                         : "authenticate_user openid cardata:api:read";
+                if (form["scope"] != expected || form["code_challenge_method"] != "S256") throw new Exception();
                 challenge = form["code_challenge"];
                 return Ok("""{"user_code":"123456","device_code":"device","verification_uri":"https://customer.bmwgroup.com/oneid/link","expires_in":300}""");
             }
@@ -108,11 +112,11 @@ sealed class Mock : HttpMessageHandler
                     };
                 if (form["refresh_token"] != "rotate") throw new Exception();
                 Refreshed = true;
-                return Ok("""{"access_token":"renewed","refresh_token":"rotated-token","expires_in":3600}""");
+                return Ok("""{"access_token":"renewed","gcid":"00000000-0000-0000-0000-000000000001","id_token":"mqtt-next","refresh_token":"rotated-token","expires_in":3600}""");
             }
             var hash = SHA256.HashData(Encoding.ASCII.GetBytes(form["code_verifier"]));
             if (challenge != System.Buffers.Text.Base64Url.EncodeToString(hash) || form["device_code"] != "device") throw new Exception();
-            return Ok("""{"access_token":"first","refresh_token":"rotate","expires_in":3600}""");
+            return Ok("""{"access_token":"first","gcid":"00000000-0000-0000-0000-000000000001","id_token":"mqtt-first","refresh_token":"rotate","expires_in":3600}""");
         }
         if (url.Host != "api-cardata.bmwgroup.com" || req.Headers.GetValues("x-version").Single() != "v1" ||
             req.Headers.Authorization?.ToString() != (Refreshed ? "Bearer renewed" : "Bearer first")) throw new Exception();
@@ -128,6 +132,7 @@ sealed class Mock : HttpMessageHandler
         }
         if (req.Method != HttpMethod.Get) throw new Exception("Unexpected write");
         Reads++;
+        if (Limited) return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
         return url.Segments.Last() switch
         {
             "mappings" => Ok("""[{"vin":"WBA00000000000000","mappingType":"PRIMARY"},{"vin":"WBA00000000000001","mappingType":"SECONDARY"}]"""),

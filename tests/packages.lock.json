@@ -23,9 +23,15 @@
           "Microsoft.Extensions.AI.Abstractions": "10.11.0"
         }
       },
+      "MQTTnet": {
+        "type": "Transitive",
+        "resolved": "5.2.0.1603",
+        "contentHash": "iNuWVo/568aRo2ExEN2qkC4J5b07ckKqt+9Uok2kIbbK7PMBsXvYiKVENPHmOBWFB5ExhlNQb/qQ8M9/IYRTdQ=="
+      },
       "bmw-mcp": {
         "type": "Project",
         "dependencies": {
+          "MQTTnet": "[5.2.0.1603, )",
           "ModelContextProtocol": "[2.4.1, )"
         }
       }

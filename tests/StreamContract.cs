@@ -1,0 +1,95 @@
+using System.Text;
+using System.Text.Json.Nodes;
+
+static class StreamContract
+{
+    static void Check(bool success)
+    {
+        if (!success) throw new Exception("Streaming contract failed");
+    }
+
+    public static async Task Run()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = stop.Token;
+        var clock = new Clock();
+        var mock = new Mock { Streaming = true };
+        using var http = new HttpClient(mock);
+        var bmw = new Bmw(http, "synthetic", clock, stream: true);
+        await bmw.LoginAsync((_, _) => { }, ct);
+        var auth = await bmw.StreamCredentials(ct);
+        Check(auth.Password == "mqtt-first" && auth.Lifetime == TimeSpan.FromSeconds(3510));
+        var options = Streaming.Options(auth.User, auth.Password);
+        Check(options.ProtocolVersion == MQTTnet.Formatter.MqttProtocolVersion.V311 && options.CleanSession);
+        Check(options.ChannelOptions is MQTTnet.MqttClientTcpOptions
+        {
+            RemoteEndpoint: System.Net.DnsEndPoint { Host: "customer.streaming-cardata.bmwgroup.com", Port: 9000 },
+            TlsOptions.UseTls: true
+        });
+        var topic = $"{auth.User}/{Mock.Vin}";
+        var filter = Streaming.Subscription(topic).TopicFilters.Single();
+        Check(filter.Topic == topic && filter.QualityOfServiceLevel == MQTTnet.Protocol.MqttQualityOfServiceLevel.AtMostOnce);
+        var restored = new Bmw(http, "synthetic", clock, stream: true);
+        restored.Restore("rotate");
+        var resumed = await restored.StreamCredentials(ct);
+        Check(resumed.User == auth.User && resumed.Password == "mqtt-next");
+        mock.Refreshed = false;
+        var stream = new StreamReadings(Mock.Vin, false, clock);
+        var session = new Session(bmw, Mock.Vin, false, clock, stream);
+        var query = new Query("telemetry", "ABC1234567890");
+        const string distance = "vehicle.vehicle.travelledDistance";
+        const string location = "vehicle.cabin.infotainment.navigation.currentLocation.latitude";
+        void Send(string value, int minutes = 0, string vin = Mock.Vin)
+        {
+            var stamp = clock.GetUtcNow().AddMinutes(minutes);
+            var payload = new JsonObject
+            {
+                ["vin"] = vin,
+                ["data"] = new JsonObject
+                {
+                    [distance] = new JsonObject { ["timestamp"] = stamp, ["value"] = value, ["unit"] = "km", ["private"] = true },
+                    [location] = new JsonObject { ["timestamp"] = stamp, ["value"] = "private" }
+                }
+            };
+            stream.Receive(new(Encoding.UTF8.GetBytes(payload.ToJsonString())));
+        }
+        stream.Receive(new("{"u8.ToArray()));
+        Send("wrong", vin: "WBA00000000000001");
+        Send("old", -10);
+        Send("future", 1);
+        var initial = await session.Read(query, ct);
+        Check(!initial.Contains("mqtt") && mock.Reads == 1);
+        clock.Offset = TimeSpan.FromMinutes(11);
+        Send("new-" + Mock.Vin);
+        Send("older", -1);
+        var fresh = await session.Read(query, ct);
+        Check(fresh.Contains("mqtt") && fresh.Contains("new-[redacted]") && fresh.Contains("km") &&
+            !fresh.Contains("private") && !fresh.Contains(Mock.Vin) && mock.Reads == 1);
+        Check(stream.Snapshot(new JsonObject { [location] = null }, clock.GetUtcNow()) == null);
+        Check(stream.Snapshot(new JsonObject { [distance] = null, ["vehicle.body.hood.isOpen"] = null }, clock.GetUtcNow()) == null);
+        var newer = JsonNode.Parse("""{"vehicle.vehicle.travelledDistance":{"timestamp":"1970-01-02T00:12:00Z"}}""")!;
+        Check(stream.Snapshot(newer.AsObject(), clock.GetUtcNow()) == null);
+        clock.Offset += TimeSpan.FromMinutes(10);
+        Check(!(await session.Read(query, ct)).Contains("mqtt") && mock.Reads == 2);
+        mock.Limited = true;
+        clock.Offset += TimeSpan.FromMinutes(11);
+        for (int i = 0; i < 2; i++)
+        {
+            try { await session.Read(query, ct); throw new Exception("Expected quota failure"); }
+            catch (Failure) { }
+        }
+        Check(mock.Reads == 3);
+        Send("after-quota");
+        Check((await session.Read(query, ct)).Contains("after-quota") && mock.Reads == 3);
+        clock.Offset = TimeSpan.FromHours(1);
+        Check((await bmw.StreamCredentials(ct)).Password == "mqtt-next");
+        mock.RefreshError = "invalid_grant";
+        clock.Offset += TimeSpan.FromHours(1);
+        try { await bmw.StreamCredentials(ct); throw new Exception("Expected revocation"); }
+        catch (Failure) { }
+        Send("revoked");
+        try { await session.Read(query, ct); throw new Exception("Revoked stream served"); }
+        catch (Failure e) { Check(e.Message.Contains("revoked")); }
+        Console.WriteLine("Synthetic streaming contract passed.");
+    }
+}

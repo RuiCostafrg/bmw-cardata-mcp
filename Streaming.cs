@@ -1,0 +1,66 @@
+using MQTTnet;
+using MQTTnet.Formatter;
+using MQTTnet.Protocol;
+
+static class Streaming
+{
+    internal static MqttClientOptions Options(string user, string password) =>
+        new MqttClientOptionsBuilder()
+            .WithTcpServer("customer.streaming-cardata.bmwgroup.com", 9000)
+            .WithTlsOptions(t => t.UseTls())
+            .WithProtocolVersion(MqttProtocolVersion.V311)
+            .WithClientId(Guid.NewGuid().ToString("N"))
+            .WithCredentials(user, password)
+            .WithCleanSession()
+            .Build();
+
+    internal static MqttClientSubscribeOptions Subscription(string topic) =>
+        new MqttClientSubscribeOptionsBuilder()
+            .WithTopicFilter(topic, MqttQualityOfServiceLevel.AtMostOnce).Build();
+
+    public static async Task Run(Bmw bmw, string vin, StreamReadings readings, CancellationToken ct)
+    {
+        var factory = new MqttClientFactory();
+        int delay = 5;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var (user, password, lifetime) = await bmw.StreamCredentials(ct);
+                if (lifetime <= TimeSpan.Zero) continue;
+                using var renewal = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                renewal.CancelAfter(lifetime);
+                using var client = factory.CreateMqttClient();
+                var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                client.DisconnectedAsync += _ => { disconnected.TrySetResult(); return Task.CompletedTask; };
+                var topic = $"{user}/{vin}";
+                client.ApplicationMessageReceivedAsync += e =>
+                {
+                    var message = e.ApplicationMessage;
+                    if (message.Topic == topic && !message.Retain)
+                        readings.Receive(message.Payload);
+                    return Task.CompletedTask;
+                };
+                await client.ConnectAsync(Options(user, password), renewal.Token);
+                var result = await client.SubscribeAsync(Subscription(topic), renewal.Token);
+                if (result.Items.Single().ResultCode != MqttClientSubscribeResultCode.GrantedQoS0)
+                    throw new Failure("Subscription rejected.");
+                var started = Environment.TickCount64;
+                try { await disconnected.Task.WaitAsync(renewal.Token); }
+                catch (OperationCanceledException) when (renewal.IsCancellationRequested)
+                {
+                    // Scheduled token renewal or shutdown, not a connection failure.
+                    delay = 5;
+                    continue;
+                }
+                if (Environment.TickCount64 - started > 60_000) delay = 5;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception) { /* MQTT errors may contain account or vehicle identifiers. */ }
+            try { bmw.CheckAuthorization(); } catch (Failure) { return; }
+            Console.Error.WriteLine("BMW stream unavailable. Retrying with REST fallback. Check streaming subscription and login scope.");
+            await Task.Delay(TimeSpan.FromSeconds(delay), ct);
+            delay = Math.Min(delay * 2, 300);
+        }
+    }
+}

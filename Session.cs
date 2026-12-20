@@ -1,8 +1,13 @@
 using System.Text.Json.Nodes;
 
-sealed class Session(Bmw bmw, string vin, bool sensitive, TimeProvider clock)
+sealed class Session(Bmw bmw, string vin, bool sensitive, TimeProvider clock, StreamReadings? stream = null)
 {
-    readonly Dictionary<string, (DateTimeOffset Until, string Value)> cache = [];
+    sealed record Cached(DateTimeOffset Retrieved, string Value, JsonObject? Fields)
+    {
+        public bool Fresh(DateTimeOffset now) => Retrieved.AddMinutes(10) > now;
+        public bool Expired(DateTimeOffset now) => Fields == null ? !Fresh(now) : Retrieved.AddHours(1) <= now;
+    }
+    readonly Dictionary<string, Cached> cache = [];
     static readonly HashSet<string> General = [
         "vehicle.vehicle.travelledDistance", "vehicle.drivetrain.totalRemainingRange",
         "vehicle.drivetrain.lastRemainingRange", "vehicle.drivetrain.fuelSystem.level",
@@ -16,6 +21,8 @@ sealed class Session(Bmw bmw, string vin, bool sensitive, TimeProvider clock)
         "vehicle.chassis.axle.row2.wheel.left.tire.pressure", "vehicle.chassis.axle.row2.wheel.right.tire.pressure",
         "vehicle.body.trunk.isOpen", "vehicle.body.trunk.isLocked"
     ];
+
+    internal static bool IsGeneral(string key) => General.Contains(key);
 
     public static IEnumerable<string> Primary(JsonNode data)
     {
@@ -49,9 +56,14 @@ sealed class Session(Bmw bmw, string vin, bool sensitive, TimeProvider clock)
             _ => throw new Failure("Unsupported request.")
         };
         var now = clock.GetUtcNow();
-        foreach (var key in cache.Where(e => e.Value.Until <= now).Select(e => e.Key).ToArray())
+        foreach (var key in cache.Where(e => e.Value.Expired(now)).Select(e => e.Key).ToArray())
             cache.Remove(key);
-        if (cache.TryGetValue(endpoint, out var saved)) return saved.Value;
+        if (cache.TryGetValue(endpoint, out var saved))
+        {
+            if (saved.Fields != null && stream?.Snapshot(saved.Fields, now) is { } snapshot)
+                return Format(snapshot, now, true);
+            if (saved.Fresh(now)) return saved.Value;
+        }
         var path = endpoint == "containers" ? endpoint : $"vehicles/{vin}/{endpoint}";
         var data = await bmw.Request(path, ct);
         if (query.Section == "containers")
@@ -65,14 +77,23 @@ sealed class Session(Bmw bmw, string vin, bool sensitive, TimeProvider clock)
             var fields = data["telematicData"]!.AsObject();
             var visible = new JsonObject();
             foreach (var (key, value) in fields)
-                if (General.Contains(key)) visible[key] = value?.DeepClone();
+                if (IsGeneral(key)) visible[key] = value?.DeepClone();
             data = new JsonObject { ["telematicData"] = visible, ["filtered"] = true };
         }
         if (data is JsonObject obj) obj.Remove("vin");
-        var result = new JsonObject { ["retrievedUtc"] = now, ["data"] = data }.ToJsonString()
-            .Replace(vin, "[redacted]", StringComparison.OrdinalIgnoreCase);
-        if (cache.Count >= 12) cache.Remove(cache.MinBy(pair => pair.Value.Until).Key);
-        cache[endpoint] = (now.AddMinutes(10), result);
+        var result = Format(data, now, false);
+        var baseline = stream != null && query.Section == "telemetry" ? data["telematicData"] as JsonObject : null;
+        if (cache.Count >= 12 && !cache.ContainsKey(endpoint)) cache.Remove(cache.MinBy(pair => pair.Value.Retrieved).Key);
+        cache[endpoint] = new(now, result, baseline);
+        if (baseline != null && stream?.Snapshot(baseline, now) is { } fresh)
+            return Format(fresh, now, true);
         return result;
+    }
+
+    string Format(JsonNode data, DateTimeOffset now, bool streamed)
+    {
+        var response = new JsonObject { ["retrievedUtc"] = now, ["data"] = data };
+        if (streamed) response["source"] = "mqtt";
+        return response.ToJsonString().Replace(vin, "[redacted]", StringComparison.OrdinalIgnoreCase);
     }
 }

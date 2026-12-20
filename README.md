@@ -25,7 +25,7 @@ an MCP client on stdin.
    as the primary user of a supported vehicle. Follow the
    [BMW registration guide](https://bmw-cardata.bmwgroup.com/customer/public/api-documentation)
    to create a client and subscribe to **CarData API** before device authorization.
-   Streaming is optional and unused here.
+   For optional MQTT updates, follow [streaming setup](#optional-mqtt-streaming) before login.
 2. To remember this account, run `./bmw-mcp login` in a private terminal.
    Enter your CarData client ID at the hidden prompt. Open the BMW link, then
    approve the code there. Run `./bmw-mcp connect` to start the broker.
@@ -68,6 +68,37 @@ For Linux Secret Service, macOS Keychain and managed deployment secrets, see
   or key loss, stop the broker, run `./bmw-mcp logout`, then `./bmw-mcp login`.
   For an unreadable vault, check the key before removing it. See [storage details](SECURITY.md).
 
+## Optional MQTT streaming
+
+REST is the default. BMW allows **one stream connection per account**.
+Leave streaming off if another integration uses it. As the primary user,
+subscribe the same client to both CarData API and CarData Streaming before
+device registration. Configure the stream in the BMW portal and select the
+attributes you need. See [BMW’s integration guide, sections 2 and 4](https://bmw-cardata.bmwgroup.com/customer/public/api-documentation).
+
+For a saved login, authorize with `./bmw-mcp login --stream`, then run
+`./bmw-mcp connect --stream` each time. An existing API-only grant needs
+fresh authorization. Stop the broker and log out locally before replacing it.
+For a one-time session with no saved login, use `connect --stream` directly.
+Put `--stream` last when combining it with a login protection option or
+`connect --headless` or `connect --sensitive`. Omit it on connect to disable
+MQTT. To remove the extra permission, revoke it at BMW and authorize again.
+
+Only streaming authorization adds `cardata:streaming:read`. The broker uses
+the OAuth GCID and ID token in memory for MQTT over TLS at
+`customer.streaming-cardata.bmwgroup.com:9000`. It subscribes at QoS 0 to
+the selected vehicle only. It never publishes. No new MCP tools are exposed.
+
+The first telemetry read per container uses REST to learn its visible fields.
+For up to an hour, reads can return `"source":"mqtt"` when **every** visible
+field has a stream timestamp less than ten minutes old and at least as recent
+as its REST reading. Small containers matching your streaming configuration
+work best. Unknown, incomplete or stale coverage uses the normal ten-minute
+REST cache and quota limits. Container membership is rechecked on demand
+after an hour or cache eviction. Reconnects use backoff and never poll the
+vehicle API. No readings are saved to disk. Streaming has synthetic test
+coverage only.
+
 ## What the tools return
 
 | Tool | BMW data |
@@ -98,10 +129,9 @@ uncached requests for that UTC day.
 The descriptor list contains technical identifiers from the BMW catalogue
 indexed by [BavarianData](https://github.com/JustChr/BavarianData/tree/main/tools),
 excluding basic data, dedicated endpoints and vehicle.learningNavigation.
-It is a starting list, not a guarantee of support. For live MQTT and derived
+It is a starting list, not a guarantee of support. For derived
 trip or battery-health records see [BavarianData](https://github.com/JustChr/BavarianData)
 or [bmw-cardata-ha](https://github.com/kvanbiesen/bmw-cardata-ha).
-This server reads REST snapshots only.
 
 ## Privacy and deployment
 

@@ -117,6 +117,8 @@ The runner prints one line per test and exits non-zero on failure.
 | Wrong user on the container | `container_mapping_for_another_principal_denied` |
 | Secondary mapping cannot borrow a primary | `secondary_mapping_cannot_borrow_another_principals_primary` |
 | Ambiguous primary fails closed | `ambiguous_primary_mapping_denied` |
+| Absent kind or unrecognized state | `missing_kind_and_unknown_states_are_denied` |
+| Secondary mapping before revoked primary | `secondary_first_cannot_mask_primary_revocation` |
 | Revoked vehicle mapping | `revoked_vehicle_mapping_denied` |
 | Expired vehicle mapping, including the exact boundary | `expired_vehicle_mapping_denied_at_boundary` |
 | Not-yet-valid vehicle mapping | `future_vehicle_mapping_denied` |
@@ -148,7 +150,7 @@ DOTNET_GCHeapHardLimit=40000000 \
   dotnet run --project tests/hosted-access/HostedAccess.csproj -c Release
 ```
 
-Expected final line: `25 passed, 0 failed`.
+Expected final line: `27 passed, 0 failed`.
 
 ## Layout and why it is isolated
 

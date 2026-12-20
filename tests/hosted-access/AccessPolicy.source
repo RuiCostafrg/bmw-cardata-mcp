@@ -121,12 +121,14 @@ public sealed class VerifiedPrincipal
 
 public enum MappingKind
 {
+    Unknown,
     Primary,
     Secondary
 }
 
 public enum MappingState
 {
+    Unknown,
     Active,
     Revoked
 }
@@ -242,7 +244,8 @@ public sealed class MappingStore
     public bool RevokeVehicle(AccountId account, PrincipalId principal, VehicleId vehicle)
     {
         var index = vehicles.FindIndex(
-            m => m.Account == account && m.Principal == principal && m.Vehicle == vehicle);
+            m => m.Account == account && m.Principal == principal && m.Vehicle == vehicle
+                && m.Kind == MappingKind.Primary);
         if (index < 0) return false;
         vehicles[index] = vehicles[index] with { State = MappingState.Revoked };
         return true;
@@ -346,7 +349,7 @@ public sealed class HostedAccessPolicy
         DateTimeOffset now,
         bool isVehicle)
     {
-        if (state == MappingState.Revoked)
+        if (state != MappingState.Active)
             return isVehicle ? DenyReason.VehicleRevoked : DenyReason.ContainerRevoked;
         if (now < validFrom)
             return isVehicle ? DenyReason.VehicleNotYetValid : DenyReason.ContainerNotYetValid;

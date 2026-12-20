@@ -53,6 +53,36 @@ internal static class Program
             Check.Equal(1, world.Source.Reads, "one synthetic source read expected");
         });
 
+        run.Test("missing_kind_and_unknown_states_are_denied", () =>
+        {
+            var alice = Verified("acct-a", "alice");
+            var vehicle = VehicleFor(alice, V1, T0);
+            var container = ContainerFor(alice, V1, C1, T0);
+            void Denied(VehicleMapping v, ContainerMapping c, DenyReason reason)
+            {
+                var world = new World();
+                world.Mappings.Add(v);
+                world.Mappings.Add(c);
+                Check.Denied(Read(world, alice, T0), reason, "incomplete mapping");
+                Check.Equal(0, world.Source.Reads, "no source access");
+            }
+            Denied(vehicle with { Kind = default }, container, DenyReason.VehicleNotPrimary);
+            Denied(vehicle with { State = default }, container, DenyReason.VehicleRevoked);
+            Denied(vehicle, container with { State = (MappingState)99 }, DenyReason.ContainerRevoked);
+        });
+
+        run.Test("secondary_first_cannot_mask_primary_revocation", () =>
+        {
+            var alice = Verified("acct-a", "alice");
+            var world = new World();
+            world.Mappings.Add(VehicleFor(alice, V1, T0, kind: MappingKind.Secondary));
+            world.Mappings.Add(VehicleFor(alice, V1, T0));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0));
+            Check.True(Read(world, alice, T0).Allowed, "prime cache");
+            world.Mappings.RevokeVehicle(alice.Account, alice.Principal, V1);
+            Check.Denied(Read(world, alice, T0), DenyReason.VehicleRevoked, "primary must be revoked");
+        });
+
         run.Test("same_scope_cache_hit", () =>
         {
             var world = new World();

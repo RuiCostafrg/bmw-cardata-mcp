@@ -57,6 +57,21 @@ jobs:
           python3 tests/smoke.py
           dotnet run --project tests/Contract.csproj --no-build
           python3 tests/headless.py
+  pdd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - run: bash tests/prove.sh
   workflows:
     runs-on: ubuntu-latest
     timeout-minutes: 10

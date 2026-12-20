@@ -4,8 +4,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 
+if (args is ["quota-table"]) { QuotaContract.EmitTable(); return; }
 if (args is ["managed"]) { ManagedContract.Run(); return; }
 ManagedContract.Run();
+await QuotaContract.Run();
 using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(45));
 var ct = stop.Token;
 var mock = new Mock();
@@ -81,9 +83,10 @@ sealed class Clock : TimeProvider
 sealed class Mock : HttpMessageHandler
 {
     public const string Vin = "WBA00000000000000";
-    public bool Streaming, Limited, Forbidden;
+    public bool Streaming;
     public Action? OnRead;
     public int Reads;
+    public HttpStatusCode? NextStatus;
     public bool Refreshed;
     public string? RefreshError;
     string challenge = "";
@@ -134,8 +137,11 @@ sealed class Mock : HttpMessageHandler
         if (req.Method != HttpMethod.Get) throw new Exception("Unexpected write");
         Reads++;
         OnRead?.Invoke();
-        if (Forbidden) return new HttpResponseMessage(HttpStatusCode.Forbidden);
-        if (Limited) return new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        if (NextStatus is { } status)
+        {
+            NextStatus = null;
+            return new HttpResponseMessage(status);
+        }
         return url.Segments.Last() switch
         {
             "mappings" => Ok("""[{"vin":"WBA00000000000000","mappingType":"PRIMARY"},{"vin":"WBA00000000000001","mappingType":"SECONDARY"}]"""),

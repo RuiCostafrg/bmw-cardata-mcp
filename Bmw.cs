@@ -94,8 +94,7 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
             }
         }
     }
-    DateTime day;
-    int requests;
+    readonly Quota quota = new();
 
     static string Encode(byte[] data) => Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
@@ -206,8 +205,6 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
 
     public async Task<JsonNode> Request(string path, CancellationToken ct, string[]? create = null)
     {
-        var today = clock.GetUtcNow().UtcDateTime.Date;
-        if (today != day) { day = today; requests = 0; }
         var token = await EnsureAccess(false, ct);
         using var first = await Send(path, create, token, ct);
         if (first.StatusCode == System.Net.HttpStatusCode.Unauthorized && create == null)
@@ -221,7 +218,7 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
 
     async Task<HttpResponseMessage> Send(string path, string[]? create, string token, CancellationToken ct)
     {
-        if (requests >= 50) throw new Failure("Daily BMW quota reached. Try after midnight UTC.");
+        if (!quota.TryReserve(clock.GetUtcNow())) throw new Failure("Daily BMW quota reached. Try after midnight UTC.");
 
         using var request = new HttpRequestMessage(create == null ? HttpMethod.Get : HttpMethod.Post, Api + path);
         if (create != null)
@@ -230,13 +227,12 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
         request.Headers.Add("x-version", "v1");
         bool image = path.EndsWith("/image", StringComparison.Ordinal);
         request.Headers.Accept.ParseAdd(image ? "*/*" : "application/json");
-        requests++;
         return await http.SendAsync(request, ct);
     }
 
     async Task<JsonNode> Decode(HttpResponseMessage response, string path, CancellationToken ct)
     {
-        if ((int)response.StatusCode == 429) requests = 50;
+        if ((int)response.StatusCode == 429) quota.Exhaust();
         if (!response.IsSuccessStatusCode)
             throw new Failure($"BMW returned HTTP {(int)response.StatusCode}. Check permission, quota and data availability.", (int)response.StatusCode);
         if (path.EndsWith("/image", StringComparison.Ordinal))

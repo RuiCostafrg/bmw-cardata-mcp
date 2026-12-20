@@ -74,17 +74,16 @@ static class StreamContract
         Check(stream.Snapshot(newer.AsObject(), clock.GetUtcNow()) == null);
         clock.Offset += TimeSpan.FromMinutes(10);
         Check(!(await session.Read(query, ct)).Contains("mqtt") && mock.Reads == 2);
-        mock.Forbidden = true;
         clock.Offset += TimeSpan.FromMinutes(11);
         for (int i = 0; i < 2; i++)
         {
+            mock.NextStatus = System.Net.HttpStatusCode.Forbidden;
             try { await session.Read(query, ct); throw new Exception("Denied container served"); }
             catch (Failure e) when (e.Status == 403) { }
             Send("after-denial");
         }
-        mock.Forbidden = false;
         Check((await session.Read(query, ct)).Contains("after-denial") && mock.Reads == 5);
-        mock.Limited = true;
+        mock.NextStatus = System.Net.HttpStatusCode.TooManyRequests;
         clock.Offset += TimeSpan.FromMinutes(11);
         for (int i = 0; i < 2; i++)
         {

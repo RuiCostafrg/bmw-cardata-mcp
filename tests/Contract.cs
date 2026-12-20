@@ -84,7 +84,8 @@ sealed class Mock : HttpMessageHandler
 {
     public const string Vin = "WBA00000000000000";
     public bool Streaming;
-    public Action? OnRead;
+    public Action? OnRead, OnRefresh;
+    public bool OmitUser;
     public int Reads;
     public HttpStatusCode? NextStatus;
     public bool Refreshed;
@@ -115,7 +116,11 @@ sealed class Mock : HttpMessageHandler
                         Content = new StringContent(new JsonObject { ["error"] = RefreshError }.ToJsonString())
                     };
                 if (form["refresh_token"] != "rotate") throw new Exception();
+                OnRefresh?.Invoke();
+                ct.ThrowIfCancellationRequested();
                 Refreshed = true;
+                if (OmitUser)
+                    return Ok("""{"access_token":"renewed","id_token":"mqtt-next","refresh_token":"rotated-token","expires_in":3600}""");
                 return Ok("""{"access_token":"renewed","gcid":"00000000-0000-0000-0000-000000000001","id_token":"mqtt-next","refresh_token":"rotated-token","expires_in":3600}""");
             }
             var hash = SHA256.HashData(Encoding.ASCII.GetBytes(form["code_verifier"]));

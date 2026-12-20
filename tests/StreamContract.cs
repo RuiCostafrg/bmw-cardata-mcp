@@ -33,6 +33,19 @@ static class StreamContract
         restored.Restore("rotate");
         var resumed = await restored.StreamCredentials(ct);
         Check(resumed.User == auth.User && resumed.Password == "mqtt-next");
+        Check(restored.PrepareStream(() => throw new Exception("Unexpected prompt")));
+        mock.OmitUser = true;
+        var missing = new Bmw(http, "synthetic", clock, stream: true);
+        missing.Restore("rotate");
+        await missing.Request("vehicles/mappings", ct);
+        Check(!missing.PrepareStream(null) && !missing.PrepareStream(() => "bad/+"));
+        // A fresh broker can take the portal username without storing it.
+        var interactive = new Bmw(http, "synthetic", clock, stream: true);
+        interactive.Restore("rotate");
+        await interactive.Request("vehicles/mappings", ct);
+        Check(interactive.PrepareStream(() => auth.User));
+        Check((await interactive.StreamCredentials(ct)).User == auth.User);
+        mock.Reads = 0;
         mock.Refreshed = false;
         var stream = new StreamReadings(Mock.Vin, false, clock);
         var session = new Session(bmw, Mock.Vin, false, clock, stream);

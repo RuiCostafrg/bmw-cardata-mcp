@@ -40,6 +40,17 @@ static class VaultKeys
         return count;
     }
 
+    public static string? ReadStreamUser()
+    {
+        Span<char> input = stackalloc char[64];
+        try
+        {
+            var length = ReadHidden("Portal streaming username (GCID, hidden, Enter for REST only): ", input);
+            return Guid.TryParseExact(input[..length].Trim(), "D", out var id) ? id.ToString() : null;
+        }
+        finally { input.Clear(); }
+    }
+
     public static Guid ReadClient()
     {
         Span<char> input = stackalloc char[64];

@@ -20,6 +20,14 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
 
     public void Restore(string savedRefresh) => refresh = savedRefresh;
 
+    // Called after the mapping request and before any background work starts.
+    public bool PrepareStream(Func<string?>? prompt)
+    {
+        if (!stream || string.IsNullOrWhiteSpace(idToken)) return false;
+        if (string.IsNullOrWhiteSpace(gcid)) gcid = prompt?.Invoke();
+        return Guid.TryParseExact(gcid, "D", out var id) && id != Guid.Empty;
+    }
+
     bool pendingSave;
     readonly CancellationTokenSource revocation = new();
     public CancellationToken Revoked => revocation.Token;
@@ -56,7 +64,11 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
             if (rejected != null && rejected == access) expires = default;
             if (clock.GetUtcNow() < (maintenance ? nextRenewal : expires)) return access;
             if (refresh.Length == 0) throw new Failure("Reconnect to BMW.");
-            var response = await Form("token", new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh }, ct);
+            // Once BMW rotates a saved login, shutdown must not discard the response.
+            // Connect bounds the exchange with HttpClient's 20-second timeout.
+            ct.ThrowIfCancellationRequested();
+            var response = await Form("token", new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh },
+                vault == null ? ct : CancellationToken.None);
             if (response["error"]?.ToString() == "invalid_grant")
             {
                 idToken = gcid = null;
@@ -171,7 +183,7 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
 
         if (stream)
         {
-            gcid = result["gcid"]?.ToString() ?? gcid;
+            if (result["gcid"]?.ToString() is { Length: > 0 } user) gcid = user;
             idToken = result["id_token"]?.ToString();
         }
         access = issued;

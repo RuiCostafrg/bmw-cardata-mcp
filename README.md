@@ -84,6 +84,15 @@ Put `--stream` last when combining it with a login protection option or
 `connect --headless` or `connect --sensitive`. Omit it on connect to disable
 MQTT. To remove the extra permission, revoke it at BMW and authorize again.
 
+If BMW omits the account ID on restart, interactive connect asks for the
+streaming username (GCID) shown in the BMW portal. Input is hidden and
+kept in memory only. Press Enter to use REST only. Headless sessions fall
+back to REST automatically when credentials are incomplete.
+
+Streaming can rotate a saved login even while idle. On Ctrl+C, the broker
+lets an ongoing rotation finish within the 20-second HTTP timeout. A crash
+or network timeout during rotation can still require fresh authorization.
+
 Only streaming authorization adds `cardata:streaming:read`. The broker uses
 the OAuth GCID and ID token in memory for MQTT over TLS at
 `customer.streaming-cardata.bmwgroup.com:9000`. It subscribes at QoS 0 to

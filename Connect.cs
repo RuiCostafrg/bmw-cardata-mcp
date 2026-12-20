@@ -100,6 +100,11 @@ static class Connect
         bmw.RetryStartupSave = null;
         var vin = vehicles[index - 1];
         bool sensitive = args is ["connect", "--sensitive"];
+        if (stream && !bmw.PrepareStream(headless ? null : VaultKeys.ReadStreamUser))
+        {
+            Console.Error.WriteLine("Stream credentials unavailable. Using REST only. Check streaming authorization and run connect --stream interactively.");
+            stream = false;
+        }
         var readings = stream ? new StreamReadings(vin, sensitive, TimeProvider.System) : null;
         var session = new Session(bmw, vin, sensitive, TimeProvider.System, readings);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);

@@ -13,6 +13,7 @@
     <Compile Remove="tests/**/*.cs" />
     <InternalsVisibleTo Include="Contract" />
     <PackageReference Include="ModelContextProtocol" Version="2.4.1" />
+    <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
   </ItemGroup>
 
 </Project>

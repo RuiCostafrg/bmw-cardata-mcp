@@ -13,7 +13,7 @@ static class Connect
         return false;
     }
 
-    public static async Task Run(string[] args, CancellationToken ct)
+    public static async Task Run(string[] args, CancellationToken ct, bool stream)
     {
         bool headless = args is ["connect", "--headless"];
         if (!headless && (Console.IsInputRedirected || Console.IsErrorRedirected))
@@ -64,13 +64,14 @@ static class Connect
         {
             AllowAutoRedirect = false, UseCookies = false, UseProxy = false
         }) { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 4_194_304 };
-        var bmw = new Bmw(http, id.ToString(), TimeProvider.System, vault);
+        var bmw = new Bmw(http, id.ToString(), TimeProvider.System, vault, stream);
         if (!headless) bmw.RetryStartupSave = () => RetrySave(Console.In, Console.Error);
         if (saved != null) bmw.Restore(saved.Refresh);
         else await bmw.LoginAsync((url, code) => Console.Error.WriteLine($"Open {url.AbsoluteUri} and enter {code} privately."), ct);
         if (login)
         {
-            Console.Error.WriteLine("Encrypted login saved. Run bmw-mcp connect to start the broker.");
+            var command = stream ? "connect --stream" : "connect";
+            Console.Error.WriteLine($"Encrypted login saved. Run bmw-mcp {command} to start the broker.");
             return;
         }
         if (fields != null)
@@ -97,18 +98,27 @@ static class Connect
                 throw new Failure("Invalid selection.");
         }
         bmw.RetryStartupSave = null;
-        var session = new Session(bmw, vehicles[index - 1], args is ["connect", "--sensitive"], TimeProvider.System);
+        var vin = vehicles[index - 1];
+        bool sensitive = args is ["connect", "--sensitive"];
+        if (stream && !bmw.PrepareStream(headless ? null : VaultKeys.ReadStreamUser))
+        {
+            Console.Error.WriteLine("Stream credentials unavailable. Using REST only. Check streaming authorization and run connect --stream interactively.");
+            stream = false;
+        }
+        var readings = stream ? new StreamReadings(vin, sensitive, TimeProvider.System) : null;
+        var session = new Session(bmw, vin, sensitive, TimeProvider.System, readings);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         void Cancel(object? sender, ConsoleCancelEventArgs e) { e.Cancel = true; stop.Cancel(); }
         Console.CancelKeyPress += Cancel;
         var maintenance = saved == null ? Task.CompletedTask : bmw.Maintain(stop.Token);
+        var subscription = readings == null ? Task.CompletedTask : Streaming.Run(bmw, vin, readings, stop.Token);
         try { await new Broker().Listen(session.Read, stop.Token); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         finally
         {
             Console.CancelKeyPress -= Cancel;
             stop.Cancel();
-            try { await maintenance; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            try { await Task.WhenAll(maintenance, subscription); } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         }
     }
 }

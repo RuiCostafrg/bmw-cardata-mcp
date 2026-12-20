@@ -104,6 +104,22 @@ static class VaultContract
                 File.Delete(file + ".notes");
                 Check(!File.Exists(file));
             }
+            using (var shutdown = new CancellationTokenSource())
+            using (var rotating = new Vault(path))
+            using (var exchange = new HttpClient(new Mock { OnRefresh = shutdown.Cancel }))
+            {
+                rotating.Initialize(Protection.Passphrase, Key);
+                rotating.Save(client, "rotate");
+                var streaming = new Bmw(exchange, client.ToString(), new Clock(), rotating, stream: true);
+                streaming.Restore("rotate");
+                try { await streaming.StreamCredentials(shutdown.Token); throw new Exception("Shutdown ignored"); }
+                catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { }
+            }
+            using (var reopened = new Vault(path))
+            {
+                Check(reopened.Unlock(Unlock).Refresh == "rotated-token");
+                reopened.Forget();
+            }
             await StartupRecovery(path, file, client, Key);
             Check(Directory.GetFiles(path).Length == 1); // only the lock remains
             if (!OperatingSystem.IsWindows())

@@ -3,26 +3,55 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 
-sealed class Failure(string message) : Exception(message);
+sealed class Failure(string message, int? status = null) : Exception(message)
+{
+    public int? Status { get; } = status;
+}
 
 // Only the interactive broker owns this object. Calls are serialized by the pipe listener.
-sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vault = null)
+sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vault = null, bool stream = false)
 {
     const string Login = "https://customer.bmwgroup.com/gcdm/oauth/";
     const string Api = "https://api-cardata.bmwgroup.com/customers/";
+    string? gcid, idToken;
     string access = "", refresh = "";
     DateTimeOffset expires, nextRenewal;
     readonly SemaphoreSlim tokenLock = new(1, 1);
 
     public void Restore(string savedRefresh) => refresh = savedRefresh;
 
+    // Called after the mapping request and before any background work starts.
+    public bool PrepareStream(Func<string?>? prompt)
+    {
+        if (!stream || string.IsNullOrWhiteSpace(idToken)) return false;
+        if (string.IsNullOrWhiteSpace(gcid)) gcid = prompt?.Invoke();
+        return Guid.TryParseExact(gcid, "D", out var id) && id != Guid.Empty;
+    }
+
     bool pendingSave;
-    volatile bool revoked;
+    readonly CancellationTokenSource revocation = new();
+    public CancellationToken Revoked => revocation.Token;
     public Func<bool>? RetryStartupSave { get; set; }
 
     public void CheckAuthorization()
     {
-        if (revoked) throw new Failure("BMW authorization expired or was revoked. Stop the broker, run logout, then login.");
+        if (Revoked.IsCancellationRequested) throw new Failure("BMW authorization expired or was revoked. Stop the broker, run logout, then login.");
+    }
+
+    public async Task<(string User, string Password, TimeSpan Lifetime)> StreamCredentials(CancellationToken ct)
+    {
+        if (!stream) throw new Failure("Streaming disabled.");
+        await EnsureAccess(false, ct);
+        await tokenLock.WaitAsync(ct);
+        try
+        {
+            CheckAuthorization();
+            PersistPending();
+            if (!Guid.TryParseExact(gcid, "D", out _) || string.IsNullOrWhiteSpace(idToken))
+                throw new Failure("Streaming credentials unavailable.");
+            return (gcid!, idToken, expires - clock.GetUtcNow());
+        }
+        finally { tokenLock.Release(); }
     }
 
     async Task<string> EnsureAccess(bool maintenance, CancellationToken ct, string? rejected = null)
@@ -35,12 +64,17 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
             if (rejected != null && rejected == access) expires = default;
             if (clock.GetUtcNow() < (maintenance ? nextRenewal : expires)) return access;
             if (refresh.Length == 0) throw new Failure("Reconnect to BMW.");
-            var response = await Form("token", new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh }, ct);
+            // Once BMW rotates a saved login, shutdown must not discard the response.
+            // Connect bounds the exchange with HttpClient's 20-second timeout.
+            ct.ThrowIfCancellationRequested();
+            var response = await Form("token", new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh },
+                vault == null ? ct : CancellationToken.None);
             if (response["error"]?.ToString() == "invalid_grant")
             {
+                idToken = gcid = null;
                 refresh = access = "";
                 expires = nextRenewal = default;
-                revoked = true;
+                revocation.Cancel();
                 try { vault?.Forget(); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or Failure)
                 {
@@ -61,7 +95,7 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
         while (await timer.WaitForNextTickAsync(ct))
         {
             try { await EnsureAccess(true, ct); }
-            catch (Failure e) when (revoked)
+            catch (Failure e) when (Revoked.IsCancellationRequested)
             {
                 Console.Error.WriteLine(e.Message);
                 return;
@@ -101,7 +135,8 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
         var verifier = Encode(RandomNumberGenerator.GetBytes(64));
         var device = await Form("device/code", new()
         {
-            ["scope"] = "authenticate_user openid cardata:api:read",
+            ["scope"] = stream ? "authenticate_user openid cardata:streaming:read cardata:api:read"
+                               : "authenticate_user openid cardata:api:read",
             ["response_type"] = "device_code",
             ["code_challenge"] = Encode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))),
             ["code_challenge_method"] = "S256"
@@ -146,6 +181,11 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
             !int.TryParse(result["expires_in"]?.ToString(), out int lifetime) || lifetime <= 90)
             throw new Failure("Incomplete token response from BMW. Try again.");
 
+        if (stream)
+        {
+            if (result["gcid"]?.ToString() is { Length: > 0 } user) gcid = user;
+            idToken = result["id_token"]?.ToString();
+        }
         access = issued;
         refresh = next;
         expires = clock.GetUtcNow().AddSeconds(lifetime - 90);
@@ -206,7 +246,7 @@ sealed class Bmw(HttpClient http, string client, TimeProvider clock, Vault? vaul
     {
         if ((int)response.StatusCode == 429) quota.Exhaust();
         if (!response.IsSuccessStatusCode)
-            throw new Failure($"BMW returned HTTP {(int)response.StatusCode}. Check permission, quota and data availability.");
+            throw new Failure($"BMW returned HTTP {(int)response.StatusCode}. Check permission, quota and data availability.", (int)response.StatusCode);
         if (path.EndsWith("/image", StringComparison.Ordinal))
             return new JsonObject { ["base64"] = Convert.ToBase64String(await response.Content.ReadAsByteArrayAsync(ct)) };
         return JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)) ?? throw new Failure("No BMW data.");

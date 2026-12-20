@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>HostedAccess</AssemblyName>
+    <RootNamespace>HostedAccess</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The parent tests/Contract.csproj globs nested *.cs files. Keep this
+         standalone experiment on a non-.cs extension and include it explicitly. -->
+    <None Remove="*.source" />
+    <Compile Include="AccessPolicy.source" />
+    <Compile Include="Tests.source" />
+  </ItemGroup>
+
+</Project>

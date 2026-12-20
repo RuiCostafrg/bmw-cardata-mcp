@@ -1,0 +1,567 @@
+namespace HostedAccess.Tests;
+
+internal static class Program
+{
+    private static readonly DateTimeOffset T0 = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly VehicleId V1 = VehicleId.Synthetic("SYNTHVEHICLE00001");
+    private static readonly VehicleId V2 = VehicleId.Synthetic("SYNTHVEHICLE00002");
+    private static readonly ContainerId C1 = ContainerId.Synthetic("SYNTHCONTAINER0001");
+    private static readonly ContainerId C2 = ContainerId.Synthetic("SYNTHCONTAINER0002");
+
+    private static int Main()
+    {
+        var run = new TestRun();
+
+        run.Test("authentication_rejects_unknown_synthetic_token", () =>
+        {
+            var provider = new SyntheticIdentityProvider();
+            provider.Enroll(
+                "token-a",
+                AccountId.Synthetic("acct-a"),
+                PrincipalId.Synthetic("alice"));
+            var principal = provider.Verify("token-a");
+            Check.Equal("acct-a", principal.Account.Value, "account must come from the verified token");
+
+            var rejected = false;
+            try
+            {
+                provider.Verify("token-b");
+            }
+            catch (AuthenticationFailedException)
+            {
+                rejected = true;
+            }
+            Check.True(rejected, "an unknown token must not produce a principal");
+        });
+
+        run.Test("explicit_primary_mapping_allows_read", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var result = Read(world, alice, T0);
+
+            Check.True(result.Allowed, "explicit PRIMARY mapping should allow the read");
+            Check.Equal(DenyReason.None, result.Reason, "allowed read must have no deny reason");
+            Check.Equal(ReadSource.Source, result.Source, "first read must come from the synthetic source");
+            Check.Equal(CacheStatus.Miss, result.CacheStatus, "first read must be a cache miss");
+            Check.True(
+                result.Payload!.Contains("acct-a:alice", StringComparison.Ordinal),
+                "payload must be bound to the verified principal");
+            Check.Equal(1, world.Source.Reads, "one synthetic source read expected");
+        });
+
+        run.Test("same_scope_cache_hit", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var first = Read(world, alice, T0);
+            var second = Read(world, alice, T0.AddMinutes(1));
+
+            Check.Equal(ReadSource.Cache, second.Source, "same scope should reuse the cache");
+            Check.Equal(CacheStatus.Hit, second.CacheStatus, "same scope should be a cache hit");
+            Check.Equal(first.Payload, second.Payload, "cached payload must match the first read");
+            Check.Equal(1, world.Source.Reads, "cache hit must not call the source");
+        });
+
+        run.Test("cache_expiry_refetches_at_ttl_boundary", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            Read(world, alice, T0);
+            var second = Read(world, alice, T0.AddMinutes(10));
+
+            Check.Equal(CacheStatus.Expired, second.CacheStatus, "entry must expire at the TTL boundary");
+            Check.Equal(ReadSource.Source, second.Source, "expired entry must be refetched");
+            Check.Equal(2, world.Source.Reads, "expired entry must cause a second source read");
+        });
+
+        run.Test("missing_vehicle_mapping_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            // A container binding alone must not stand in for a vehicle mapping.
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.MissingVehicleMapping, "vehicle mapping is required");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+            Check.Equal(0, world.Cache.Count, "denied read must not populate the cache");
+        });
+
+        run.Test("missing_container_mapping_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.MissingContainerMapping, "container mapping is required");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+            Check.Equal(0, world.Cache.Count, "denied read must not populate the cache");
+        });
+
+        run.Test("vehicle_mapping_for_another_principal_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            var bob = Verified("acct-a", "bob");
+            world.Mappings.Add(VehicleFor(bob, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(bob, V1, C1, T0.AddDays(-1)));
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.WrongPrincipal, "another principal's vehicle mapping must not be used");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+        });
+
+        run.Test("container_mapping_for_another_principal_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            var bob = Verified("acct-a", "bob");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(bob, V1, C1, T0.AddDays(-1)));
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.WrongPrincipal, "another principal's container binding must not be used");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+        });
+
+        run.Test("secondary_mapping_cannot_borrow_another_principals_primary", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            var bob = Verified("acct-a", "bob");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1), kind: MappingKind.Secondary));
+            world.Mappings.Add(VehicleFor(bob, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.VehicleNotPrimary, "only an explicit PRIMARY mapping grants access");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+        });
+
+        run.Test("ambiguous_primary_mapping_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.AmbiguousMapping, "duplicate PRIMARY mappings must fail closed");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+        });
+
+        run.Test("revoked_vehicle_mapping_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+            Check.True(
+                world.Mappings.RevokeVehicle(alice.Account, alice.Principal, V1),
+                "test fixture must revoke the vehicle mapping");
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.VehicleRevoked, "revoked vehicle mapping must deny");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+        });
+
+        run.Test("expired_vehicle_mapping_denied_at_boundary", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1), expiresAt: T0));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var before = Read(world, alice, T0.AddSeconds(-1));
+            var atExpiry = Read(world, alice, T0);
+
+            Check.True(before.Allowed, "mapping must remain valid before its expiry instant");
+            Check.Denied(atExpiry, DenyReason.VehicleExpired, "mapping must be stale at its expiry instant");
+            Check.Equal(1, world.Source.Reads, "only the pre-expiry read may reach the source");
+            Check.Equal(0, world.Cache.Count, "denied read must invalidate cached entries");
+        });
+
+        run.Test("future_vehicle_mapping_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddHours(1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.VehicleNotYetValid, "a not-yet-valid mapping must deny");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+        });
+
+        run.Test("revoked_container_mapping_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+            Check.True(
+                world.Mappings.RevokeContainer(alice.Account, alice.Principal, V1, C1),
+                "test fixture must revoke the container mapping");
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.ContainerRevoked, "revoked container mapping must deny");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+        });
+
+        run.Test("expired_container_mapping_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1), expiresAt: T0));
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.ContainerExpired, "expired container mapping must deny");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+        });
+
+        run.Test("container_bound_to_another_vehicle_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V2, C1, T0.AddDays(-1)));
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.MissingContainerMapping, "container must be bound to the requested vehicle");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+        });
+
+        run.Test("mapping_from_another_account_is_not_visible", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            var bob = Verified("acct-b", "bob");
+            world.Mappings.Add(VehicleFor(bob, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(bob, V1, C1, T0.AddDays(-1)));
+
+            var result = Read(world, alice, T0);
+
+            Check.Denied(result, DenyReason.MissingVehicleMapping, "another account's mapping must be invisible");
+            Check.Equal(0, world.Source.Reads, "denied read must not call the source");
+        });
+
+        run.Test("cross_account_cache_reuse_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            var bob = Verified("acct-b", "bob");
+            foreach (var principal in new[] { alice, bob })
+            {
+                world.Mappings.Add(VehicleFor(principal, V1, T0.AddDays(-1)));
+                world.Mappings.Add(ContainerFor(principal, V1, C1, T0.AddDays(-1)));
+            }
+
+            var accountARead = Read(world, alice, T0);
+            var accountBRead = Read(world, bob, T0.AddMinutes(1));
+            var accountAAgain = Read(world, alice, T0.AddMinutes(2));
+
+            Check.True(accountARead.Allowed, "account A must be allowed");
+            Check.True(accountBRead.Allowed, "account B must be allowed by its own mapping");
+            Check.Equal(CacheStatus.Miss, accountBRead.CacheStatus, "account B must not reuse account A's cache entry");
+            Check.True(
+                accountBRead.Payload!.Contains("acct-b:bob", StringComparison.Ordinal),
+                "account B must receive its own payload");
+            Check.True(
+                !accountBRead.Payload.Contains("acct-a:alice", StringComparison.Ordinal),
+                "account B must never receive account A's payload");
+            Check.Equal(2, world.Source.Reads, "each account must perform its own source read");
+            Check.Equal(2, world.Cache.Count, "cache entries must be scoped per account");
+            Check.Equal(ReadSource.Cache, accountAAgain.Source, "account A's entry must remain intact");
+            Check.Equal(2, world.Source.Reads, "account A's second read must not call the source");
+        });
+
+        run.Test("cross_principal_same_account_cache_reuse_denied", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            var bob = Verified("acct-a", "bob");
+            foreach (var principal in new[] { alice, bob })
+            {
+                world.Mappings.Add(VehicleFor(principal, V1, T0.AddDays(-1)));
+                world.Mappings.Add(ContainerFor(principal, V1, C1, T0.AddDays(-1)));
+            }
+
+            var aliceRead = Read(world, alice, T0);
+            var bobRead = Read(world, bob, T0.AddMinutes(1));
+
+            Check.True(aliceRead.Allowed, "alice must be allowed");
+            Check.True(bobRead.Allowed, "bob must be allowed by his own mapping");
+            Check.Equal(CacheStatus.Miss, bobRead.CacheStatus, "bob must not reuse alice's cache entry");
+            Check.True(
+                bobRead.Payload!.Contains("acct-a:bob", StringComparison.Ordinal),
+                "bob must receive his own payload");
+            Check.True(
+                !bobRead.Payload.Contains("acct-a:alice", StringComparison.Ordinal),
+                "bob must never receive alice's payload");
+            Check.Equal(2, world.Source.Reads, "each principal must perform an own source read");
+            Check.Equal(2, world.Cache.Count, "cache entries must be scoped per principal");
+        });
+
+        run.Test("revocation_invalidates_cached_read", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var first = Read(world, alice, T0);
+            Check.True(first.Allowed, "initial read must be allowed");
+            Check.Equal(1, world.Cache.Count, "initial read must populate the cache");
+
+            Check.True(
+                world.Mappings.RevokeVehicle(alice.Account, alice.Principal, V1),
+                "test fixture must revoke the vehicle mapping");
+            var afterRevoke = Read(world, alice, T0.AddMinutes(1));
+
+            Check.Denied(afterRevoke, DenyReason.VehicleRevoked, "revocation must deny cached reads");
+            Check.Equal(1, world.Source.Reads, "denied read must not refresh the source");
+            Check.Equal(0, world.Cache.Count, "denied read must invalidate the cached binding");
+        });
+
+        run.Test("expiry_invalidates_cached_read", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1), expiresAt: T0.AddMinutes(5)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var first = Read(world, alice, T0);
+            Check.True(first.Allowed, "initial read must be allowed");
+            Check.Equal(1, world.Cache.Count, "initial read must populate the cache");
+
+            var afterExpiry = Read(world, alice, T0.AddMinutes(5));
+            Check.Denied(afterExpiry, DenyReason.VehicleExpired, "expiry must deny cached reads");
+            Check.Equal(1, world.Source.Reads, "denied read must not refresh the source");
+            Check.Equal(0, world.Cache.Count, "denied read must invalidate the cached binding");
+        });
+
+        run.Test("container_revocation_invalidates_cached_read", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var first = Read(world, alice, T0);
+            Check.True(first.Allowed, "initial read must be allowed");
+            Check.Equal(1, world.Cache.Count, "initial read must populate the cache");
+
+            Check.True(
+                world.Mappings.RevokeContainer(alice.Account, alice.Principal, V1, C1),
+                "test fixture must revoke the container mapping");
+            var afterRevoke = Read(world, alice, T0.AddMinutes(1));
+
+            Check.Denied(afterRevoke, DenyReason.ContainerRevoked, "container revocation must deny cached reads");
+            Check.Equal(1, world.Source.Reads, "denied read must not refresh the source");
+            Check.Equal(0, world.Cache.Count, "denied read must invalidate the cached binding");
+        });
+
+        run.Test("denial_does_not_evict_another_principals_cache", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            var bob = Verified("acct-a", "bob");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var first = Read(world, alice, T0);
+            Check.True(first.Allowed, "alice must be allowed");
+            Check.Equal(1, world.Cache.Count, "alice's read must populate the cache");
+
+            var bobDenied = Read(world, bob, T0.AddMinutes(1));
+            Check.Denied(bobDenied, DenyReason.WrongPrincipal, "bob must be denied");
+            Check.Equal(1, world.Cache.Count, "bob's denial must not evict alice's entry");
+
+            var aliceAgain = Read(world, alice, T0.AddMinutes(2));
+            Check.Equal(ReadSource.Cache, aliceAgain.Source, "alice's entry must still be usable");
+            Check.Equal(1, world.Source.Reads, "alice's cached read must not call the source");
+        });
+
+        run.Test("cache_is_scoped_by_resource", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+
+            var telemetry = Read(world, alice, T0, "telemetry");
+            var basic = Read(world, alice, T0, "basicData");
+            var telemetryAgain = Read(world, alice, T0.AddMinutes(1), "telemetry");
+
+            Check.True(telemetry.Payload != basic.Payload, "different resources must not share a payload");
+            Check.Equal(2, world.Source.Reads, "each resource needs one source read");
+            Check.Equal(2, world.Cache.Count, "each resource needs one cache entry");
+            Check.Equal(ReadSource.Cache, telemetryAgain.Source, "the telemetry entry must be reusable");
+        });
+
+        run.Test("cache_is_scoped_by_container", () =>
+        {
+            var world = new World();
+            var alice = Verified("acct-a", "alice");
+            world.Mappings.Add(VehicleFor(alice, V1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C1, T0.AddDays(-1)));
+            world.Mappings.Add(ContainerFor(alice, V1, C2, T0.AddDays(-1)));
+
+            var first = world.Service.Read(alice, V1, C1, "telemetry", T0);
+            var second = world.Service.Read(alice, V1, C2, "telemetry", T0);
+
+            Check.True(first.Allowed && second.Allowed, "both bound containers must be allowed");
+            Check.True(first.Payload != second.Payload, "different containers must not share a payload");
+            Check.Equal(2, world.Source.Reads, "each container needs one source read");
+            Check.Equal(2, world.Cache.Count, "each container needs one cache entry");
+        });
+
+        return run.Finish();
+    }
+
+    private static VerifiedPrincipal Verified(string account, string principal)
+    {
+        var provider = new SyntheticIdentityProvider();
+        var token = $"{account}/{principal}/synthetic";
+        provider.Enroll(
+            token,
+            AccountId.Synthetic(account),
+            PrincipalId.Synthetic(principal));
+        return provider.Verify(token);
+    }
+
+    private static VehicleMapping VehicleFor(
+        VerifiedPrincipal principal,
+        VehicleId vehicle,
+        DateTimeOffset validFrom,
+        DateTimeOffset? expiresAt = null,
+        MappingKind kind = MappingKind.Primary,
+        MappingState state = MappingState.Active) =>
+        new(
+            principal.Account,
+            principal.Principal,
+            vehicle,
+            kind,
+            state,
+            validFrom,
+            expiresAt);
+
+    private static ContainerMapping ContainerFor(
+        VerifiedPrincipal principal,
+        VehicleId vehicle,
+        ContainerId container,
+        DateTimeOffset validFrom,
+        DateTimeOffset? expiresAt = null,
+        MappingState state = MappingState.Active) =>
+        new(
+            principal.Account,
+            principal.Principal,
+            vehicle,
+            container,
+            state,
+            validFrom,
+            expiresAt);
+
+    private static ReadResult Read(
+        World world,
+        VerifiedPrincipal principal,
+        DateTimeOffset now,
+        string resource = "telemetry") =>
+        world.Service.Read(principal, V1, C1, resource, now);
+
+    private sealed class World
+    {
+        public World()
+        {
+            Service = new HostedAccessService(
+                new HostedAccessPolicy(Mappings),
+                Cache,
+                Source,
+                TimeSpan.FromMinutes(10));
+        }
+
+        public MappingStore Mappings { get; } = new();
+
+        public ScopedResponseCache Cache { get; } = new();
+
+        public SyntheticVehicleDataSource Source { get; } = new();
+
+        public HostedAccessService Service { get; }
+    }
+
+    private sealed class TestFailure(string message) : Exception(message);
+
+    private static class Check
+    {
+        public static void True(bool condition, string message)
+        {
+            if (!condition) throw new TestFailure(message);
+        }
+
+        public static void Equal<T>(T expected, T actual, string message)
+        {
+            if (!EqualityComparer<T>.Default.Equals(expected, actual))
+                throw new TestFailure($"{message}: expected {expected}, got {actual}");
+        }
+
+        public static void Denied(ReadResult result, DenyReason reason, string message)
+        {
+            True(!result.Allowed, $"{message}: request was allowed");
+            Equal(reason, result.Reason, $"{message}: wrong deny reason");
+            Equal(ReadSource.Denied, result.Source, $"{message}: denied request reached a source");
+            True(result.Payload is null, $"{message}: denied request returned a payload");
+        }
+    }
+
+    private sealed class TestRun
+    {
+        private int passed;
+        private int failed;
+
+        public void Test(string name, Action body)
+        {
+            try
+            {
+                body();
+                passed++;
+                Console.WriteLine($"PASS  {name}");
+            }
+            catch (Exception exception)
+            {
+                failed++;
+                Console.Error.WriteLine($"FAIL  {name}: {exception}");
+            }
+        }
+
+        public int Finish()
+        {
+            Console.WriteLine();
+            Console.WriteLine($"{passed} passed, {failed} failed");
+            return failed == 0 ? 0 : 1;
+        }
+    }
+}

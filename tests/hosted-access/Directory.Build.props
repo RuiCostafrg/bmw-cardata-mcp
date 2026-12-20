@@ -1,0 +1,11 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- Keep every generated file outside tests/, where the parent
+         tests/Contract.csproj would otherwise glob generated *.cs files.
+         The repository already ignores bin/ and obj/. -->
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../../bin/hosted-access/obj/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../../bin/hosted-access/bin/</BaseOutputPath>
+  </PropertyGroup>
+
+</Project>

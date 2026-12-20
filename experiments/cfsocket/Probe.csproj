@@ -1,0 +1,11 @@
+<Project Sdk="SharpFlare.Sdk/0.2.1">
+  <PropertyGroup>
+    <SharpFlareWorkerOutputDir>$(MSBuildProjectDirectory)/bin/worker</SharpFlareWorkerOutputDir>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
+    <Compile Include="Worker.csharp" />
+  </ItemGroup>
+</Project>

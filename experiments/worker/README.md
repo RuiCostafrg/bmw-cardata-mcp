@@ -29,11 +29,16 @@ node node_modules/wrangler/bin/wrangler.js dev --local --ip 127.0.0.1 --port 187
 Once Wrangler reports ready, run in another shell from the repository root
 
 ```sh
-cd experiments/worker
-node smoke.mjs
+export DOTNET_GCHeapHardLimit=40000000
+dotnet run --project tests/Contract.csproj -c Release -- worker-smoke
+node experiments/worker/smoke.mjs
 ```
 
-Expect `MCP smoke passed`. Stop Wrangler with Ctrl+C. Rebuild after changing
+Expect `MCP SDK Worker smoke passed` and `MCP smoke passed`. The first
+check runs the official .NET MCP client against the local endpoint with
+default protocol negotiation. It checks read-only discovery and the exact
+synthetic tool response. The second exercises HTTP and protocol errors.
+Stop Wrangler with Ctrl+C. Rebuild after changing
 the C# source. The bundle lives in `bin/worker/` here. MSBuild uses the
 repository's ignored top-level `obj/worker/` and `bin/worker/` so generated
 C# stays outside the parent SDK's source glob. The project explicitly
@@ -50,5 +55,5 @@ compiles `Worker.csharp` for the same reason.
 - This hand-written subset does not enforce initialization order, validate
   every JSON-RPC field, negotiate media types or limit buffered body size.
   It rejects all Origin headers and has no authentication. Keep it on loopback.
-  It does not establish production SDK compatibility, cloud resource usage
-  or live vehicle access.
+  The MCP server SDK has not been compiled into this Worker. Cloud resource
+  usage and live vehicle access remain untested.

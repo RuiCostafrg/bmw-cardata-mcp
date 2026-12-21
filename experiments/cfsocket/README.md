@@ -40,3 +40,31 @@ curl -i http://127.0.0.1:18792/probe
 
 If startup succeeds in a later SDK, expect 404 on /control and a staged
 502 on /probe with no local listener. The destination is fixed to loopback.
+
+## Direct TLS control in a Durable Object
+
+The separate project in `direct/` omits MQTTnet and has its own lockfile,
+build outputs and Wrangler configuration. From this directory on Linux ARM64,
+set WRANGLER_JS to the absolute path of the existing
+`node_modules/wrangler/bin/wrangler.js` in the Worker experiment.
+
+```sh
+cd direct
+export DOTNET_GCHeapHardLimit=40000000 WRANGLER_SEND_METRICS=false
+export PATH="$HOME/.nuget/packages/netwasm.hosttools.linux-arm64/0.16.1/tools/bin:$PATH"
+dotnet restore --locked-mode -p:NuGetAudit=false
+dotnet build --no-restore -m:1 -p:UseSharedCompilation=false
+node "$WRANGLER_JS" dev --local --ip 127.0.0.1 --port 18793 --inspector-port 19793
+```
+
+Once ready, run `node smoke.mjs` from `direct/` in a second Linux Node
+shell with port 18883 free. Stop Wrangler with Ctrl+C afterward.
+
+With Wrangler 4.176.0, /control returned 200 and `object ready` from the
+Durable Object. The smoke listener on 127.0.0.1:18883 received the TLS
+ClientHello prefix `16030100d701` and deliberately disconnected. /probe
+returned 502 at the connect stage. With no listener, the same 502 occurred.
+The captured bytes establish that socket I/O began. The HTTP error alone
+cannot establish that. This build got past the provider startup failure
+seen above. TLS completion, certificate validation, application data,
+MQTT and deployed behavior remain untested.

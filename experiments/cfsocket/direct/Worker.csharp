@@ -1,0 +1,42 @@
+using System;
+using System.Threading.Tasks;
+using SharpFlare;
+using SharpFlare.Bindings;
+
+[Worker]
+public sealed class Worker : WorkerEntrypoint
+{
+    public override async Task<CfResponse> FetchAsync(CfRequest request, CfEnv env, CfExecutionContext ctx)
+    {
+        if (request.Path is not ("/control" or "/probe")) return CfResponse.Empty(404);
+        using var objects = env.GetDurableObject("PROBE");
+        using var stub = objects.GetByName("synthetic");
+        return await stub.FetchAsync(request);
+    }
+}
+
+[DurableObject("SocketProbe")]
+public sealed class SocketProbe : DurableObjectBase
+{
+    public override async Task<CfResponse> FetchAsync(CfRequest request)
+    {
+        if (request.Path == "/control") return CfResponse.Text("object ready");
+        if (request.Path != "/probe") return CfResponse.Empty(404);
+
+        var stage = "connect";
+        try
+        {
+            using var socket = await CfSocket.ConnectAsync("127.0.0.1", 18883,
+                new CfSocketOptions { SecureTransport = CfSocketSecureTransport.On });
+            stage = "await open";
+            await socket.GetInfoAsync();
+            stage = "close";
+            await socket.CloseAsync();
+            return CfResponse.Text("socket opened and closed");
+        }
+        catch (Exception error)
+        {
+            return CfResponse.Text(stage + ": " + error.GetBaseException().Message, 502);
+        }
+    }
+}

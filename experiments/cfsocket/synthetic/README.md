@@ -20,6 +20,8 @@ The broker checks clean-session MQTT 3.1.1 CONNECT and SUBSCRIBE bytes,
 acknowledges each and waits for both subscriptions before publishing.
 Each object checks its own topic and returns the received byte as decimal.
 Expect a 200 17 and b 200 42 in either order and two DISCONNECT packets.
+A second round deliberately routes each PUBLISH to the opposite connection.
+Both requests must return 502 with the fixture frame error and no payload.
 The broker destroys idle sockets after eight seconds and the harness aborts
 after twelve seconds and destroys remaining connections.
 

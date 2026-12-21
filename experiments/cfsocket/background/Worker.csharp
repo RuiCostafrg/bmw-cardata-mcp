@@ -1,0 +1,165 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using SharpFlare;
+using SharpFlare.Bindings;
+
+[Worker]
+public sealed class Worker : WorkerEntrypoint
+{
+    public override async Task<CfResponse> FetchAsync(CfRequest request, CfEnv env, CfExecutionContext ctx)
+    {
+        if (request.Path is not ("/a" or "/b")) return CfResponse.Empty(404);
+        using var objects = env.GetDurableObject("PROBE");
+        using var stub = objects.GetByName(request.Path);
+        return await stub.FetchAsync(request);
+    }
+}
+
+[DurableObject("CacheProbe")]
+public sealed class CacheProbe : DurableObjectBase
+{
+    private const int PingMilliseconds = 1000;
+    private const int MaxAttempts = 5;
+
+    // Changes when the runtime evicts the object and creates a new one.
+    private readonly string _instance = Guid.NewGuid().ToString("N")[..8];
+    private Task? _ready;
+    private bool _connected;
+    private bool _awaitingPong;
+    private int _opens;
+    private int _count;
+    private int _last;
+    private long _lastAt;
+    private string _error = "none";
+
+    public override async Task<CfResponse> FetchAsync(CfRequest request)
+    {
+        // No await before the assignment, so simultaneous first requests share one loop.
+        _ready ??= Start((byte)request.Path[1]);
+        try
+        {
+            await _ready;
+        }
+        catch (Exception error)
+        {
+            return CfResponse.Text(error.GetBaseException().Message, 502);
+        }
+        var age = _count == 0 ? -1 : Environment.TickCount64 - _lastAt;
+        // Requests only read the cache. They never touch the socket.
+        return CfResponse.Text(
+            $"{_instance} {(_connected ? "up" : "down")} {_opens} {_count} {_last} {age} {_error}");
+    }
+
+    private Task Start(byte id)
+    {
+        var ready = new TaskCompletionSource();
+        _ = RunAsync(id, ready);
+        return ready.Task;
+    }
+
+    // One loop per object. A session ends completely before the next one starts,
+    // so a reading from an old session cannot reach the cache.
+    private async Task RunAsync(byte id, TaskCompletionSource ready)
+    {
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
+        {
+            if (attempt > 0) await Task.Delay(250 << (attempt - 1));
+            try
+            {
+                // Fixed MQTT 3.1.1 fixture only. Never accept a destination from the request.
+                _opens++;
+                using var socket = await CfSocket.ConnectAsync("127.0.0.1", 18886,
+                    new CfSocketOptions { SecureTransport = CfSocketSecureTransport.Off });
+                using var stream = socket.AsStream();
+                // Clean session, keep-alive 2 seconds.
+                await socket.WriteAsync(new byte[] {
+                    0x10, 13, 0, 4, 77, 81, 84, 84, 4, 2, 0, 2, 0, 1, id });
+                await Expect(stream, new byte[] { 0x20, 2, 0, 0 });
+                await socket.WriteAsync(new byte[] { 0x82, 6, 0, 1, 0, 1, id, 0 });
+                await Expect(stream, new byte[] { 0x90, 3, 0, 1, 0 });
+                _connected = true;
+                _awaitingPong = false;
+                attempt = 0;
+                ready.TrySetResult();
+
+                using var stop = new CancellationTokenSource();
+                var pings = PingAsync(socket, stop.Token);
+                try
+                {
+                    await ReadAsync(stream, id);
+                }
+                finally
+                {
+                    _connected = false;
+                    stop.Cancel();
+                    await pings;
+                }
+            }
+            catch (Exception error)
+            {
+                _error = error.GetBaseException().Message.Replace(' ', '_');
+            }
+        }
+        // Give up. The next request starts a new loop.
+        _ready = null;
+        ready.TrySetException(new IOException(_error));
+    }
+
+    private async Task PingAsync(CfSocket socket, CancellationToken stop)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(PingMilliseconds, stop);
+                if (_awaitingPong)
+                {
+                    // The peer is silent. Closing ends the pending read.
+                    await socket.CloseAsync();
+                    return;
+                }
+                _awaitingPong = true;
+                await socket.WriteAsync(new byte[] { 0xc0, 0 });
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            // The reader sees the broken connection too and ends the session.
+            _error = "ping:" + error.GetBaseException().Message.Replace(' ', '_');
+        }
+    }
+
+    private async Task ReadAsync(Stream stream, byte id)
+    {
+        var header = new byte[2];
+        var payload = new byte[1];
+        while (true)
+        {
+            await stream.ReadExactlyAsync(header);
+            if (header[0] == 0xd0 && header[1] == 0)
+            {
+                _awaitingPong = false;
+                continue;
+            }
+            if (header[0] != 0x30 || header[1] != 4)
+                throw new InvalidOperationException("Unexpected MQTT fixture frame");
+            await Expect(stream, new byte[] { 0, 1, id });
+            await stream.ReadExactlyAsync(payload);
+            _last = payload[0];
+            _lastAt = Environment.TickCount64;
+            _count++;
+        }
+    }
+
+    private static async Task Expect(Stream stream, byte[] expected)
+    {
+        var actual = new byte[expected.Length];
+        await stream.ReadExactlyAsync(actual);
+        if (!actual.AsSpan().SequenceEqual(expected))
+            throw new InvalidOperationException("Unexpected MQTT fixture frame");
+    }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "background-socket",
+  "main": "bin/worker/isolated.mjs",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [{ "name": "PROBE", "class_name": "CacheProbe" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CacheProbe"] }]
+}

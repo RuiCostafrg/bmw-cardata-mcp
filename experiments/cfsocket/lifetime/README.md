@@ -41,7 +41,7 @@ eviction after 15 minutes. Longer gaps and that limit are untested here.
 ## Limits
 
 - Readings sent while idle wait in the socket until a request reads them.
-  Nothing consumes them in the background, so there is no live cache yet.
+  Nothing consumes them in the background here. See ../background for that.
 - Readings sent between a dropped connection and the reconnect are lost.
 - Keep-alive is 0. A real broker needs PINGREQ from a timer or alarm.
 - The generated shim keeps one Wasm session per isolate, so objects in the same

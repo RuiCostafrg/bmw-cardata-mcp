@@ -44,7 +44,7 @@ async function callback(request: Request, env: Env): Promise<Response> {
     return messagePage("Sign-in failed", "GitHub could not confirm your account. Start again from your app.", 502, headers);
   }
   if (!isAllowed(env, githubId))
-    return messagePage("No access", "This server is private, and your GitHub account is not on its list.", 403, headers);
+    return messagePage("No access", "This server is by invitation, and your GitHub account is not on its list yet.", 403, headers);
   const props: Props = { githubId };
   const { redirectTo } = await oauth.completeAuthorization({
     request: asked, userId: githubId, metadata: {}, scope: asked.scope, props,

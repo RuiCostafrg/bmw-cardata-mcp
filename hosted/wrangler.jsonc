@@ -9,8 +9,8 @@
   "vars": {
     // The public origin of this Worker, without a trailing slash.
     "PUBLIC_ORIGIN": "http://localhost:8787",
-    // Numeric GitHub account ID. A login name can be renamed and taken over, an ID cannot.
-    "ALLOWED_GITHUB_ID": "",
+    // Numeric GitHub account IDs of the invited people, separated by commas. A login name can be renamed and taken over, an ID cannot.
+    "ALLOWED_GITHUB_IDS": "",
     "GITHUB_CLIENT_ID": ""
   },
   // GITHUB_CLIENT_SECRET is a Worker secret and never belongs in this file.

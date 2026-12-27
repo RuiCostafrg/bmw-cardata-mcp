@@ -12,7 +12,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 const [port, inspector, githubPort] = [8791, 9791, 8792];
 const origin = `http://localhost:${port}`, github = `http://127.0.0.1:${githubPort}`;
 const redirectUri = "https://claude.ai/api/mcp/auth_callback";
-const owner = "1001", stranger = "2002", secret = "test-secret";
+const owner = "1001", friend = "2002", stranger = "100", secret = "test-secret";
 const state = mkdtempSync(join(tmpdir(), "hosted-"));
 const s256 = value => createHash("sha256").update(value).digest("base64url");
 const started = Date.now();
@@ -38,7 +38,7 @@ const fake = createServer(async (request, response) => {
 
 let worker;
 async function start(allowed) {
-  const vars = { PUBLIC_ORIGIN: origin, ALLOWED_GITHUB_ID: allowed, GITHUB_CLIENT_ID: "test-client", GITHUB_CLIENT_SECRET: secret, TEST_GITHUB_ORIGIN: github };
+  const vars = { PUBLIC_ORIGIN: origin, ALLOWED_GITHUB_IDS: allowed, GITHUB_CLIENT_ID: "test-client", GITHUB_CLIENT_SECRET: secret, TEST_GITHUB_ORIGIN: github };
   worker = spawn(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--ip", "127.0.0.1", "--port", String(port),
     "--inspector-port", String(inspector), "--persist-to", state, ...Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}:${v}`])],
     { detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WRANGLER_SEND_METRICS: "false" } });
@@ -114,7 +114,7 @@ const mcp = (token, headers = {}) => fetch(origin + "/mcp", {
 fake.listen(githubPort, "127.0.0.1");
 await once(fake, "listening");
 try {
-  await start(owner);
+  await start(`${owner}, ${friend}`);
 
   const refused = await mcp();
   assert.equal(refused.status, 401);
@@ -173,7 +173,15 @@ try {
   const outsider = await signIn(clientId, stranger);
   assert.equal(outsider.response.status, 403);
   assert.equal(outsider.response.headers.get("Location"), null);
-  ok("another GitHub account gets no code");
+  ok("an account that is not invited gets no code");
+
+  const invited = await signIn(clientId, friend);
+  assert.equal(invited.response.status, 302);
+  const friendCode = new URL(invited.response.headers.get("Location")).searchParams.get("code");
+  const friendTokens = await (await exchange(clientId, friendCode, invited.verifier)).json();
+  assert.equal((await mcp(friendTokens.access_token)).status, 200);
+  assert.equal((await mcp(tokens.access_token)).status, 200);
+  ok("two invited people are signed in at the same time");
 
   const cross = browser(), attack = authorizeUrl(clientId);
   const form = await consent(cross, attack.url, "deny");
@@ -209,15 +217,16 @@ try {
   assert.equal((await fetch(`http://127.0.0.1:${port}/mcp`)).status, 404);
   ok("another address of the same Worker is refused");
 
-  for (const [allowed, why] of [[stranger, "removed"], ["", "unset"]]) {
+  for (const [allowed, why] of [[friend, "removed"], ["", "unset"]]) {
     await stop();
     await start(allowed);
     assert.equal((await mcp(renewed.access_token)).status, 403, why);
-    ok(`an existing token stops working when the owner is ${why}`);
+    assert.equal((await mcp(friendTokens.access_token)).status, allowed ? 200 : 403, why);
+    ok(allowed ? "removing one person stops only their token" : "with no list, every token stops working");
   }
   const nobody = await signIn(clientId, owner);
   assert.equal(nobody.response.status, 403);
-  ok("with no owner set, nobody can sign in");
+  ok("with no list, nobody can sign in");
   console.log("passed", checks);
 } finally {
   await stop();

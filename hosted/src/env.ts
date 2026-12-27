@@ -2,7 +2,8 @@ import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 
 export interface Env {
   PUBLIC_ORIGIN: string;
-  ALLOWED_GITHUB_ID: string;
+  /** Numeric GitHub account IDs separated by commas. */
+  ALLOWED_GITHUB_IDS: string;
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   /** Replaces GitHub in local tests. Ignored unless it is a loopback address. */
@@ -17,7 +18,8 @@ export interface Props {
   githubId: string;
 }
 
-/** The only accounts that may use this server. An unset or malformed value allows nobody. */
+/** Only invited accounts may use this server. An unset list allows nobody, and a malformed entry matches nobody. */
 export function isAllowed(env: Env, githubId: unknown): boolean {
-  return /^[1-9]\d*$/.test(env.ALLOWED_GITHUB_ID ?? "") && githubId === env.ALLOWED_GITHUB_ID;
+  return typeof githubId === "string" && /^[1-9]\d*$/.test(githubId)
+    && (env.ALLOWED_GITHUB_IDS ?? "").split(",").some(entry => entry.trim() === githubId);
 }

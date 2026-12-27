@@ -1,0 +1,18 @@
+{
+  "name": "bmw-cardata",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Client metadata documents are fetched from URLs that clients choose.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    // The public origin of this Worker, without a trailing slash.
+    "PUBLIC_ORIGIN": "http://localhost:8787",
+    // Numeric GitHub account ID. A login name can be renamed and taken over, an ID cannot.
+    "ALLOWED_GITHUB_ID": "",
+    "GITHUB_CLIENT_ID": ""
+  },
+  // GITHUB_CLIENT_SECRET is a Worker secret and never belongs in this file.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local" }]
+}

@@ -1,0 +1,266 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using SharpFlare;
+using SharpFlare.Bindings;
+
+[Worker]
+public sealed class Worker : WorkerEntrypoint
+{
+    public override async Task<CfResponse> FetchAsync(CfRequest request, CfEnv env, CfExecutionContext ctx)
+    {
+        var token = env.TryGetSecret("PROBE_TOKEN");
+        if (string.IsNullOrEmpty(token) || request.Headers.Get("x-probe-token") != token)
+            return CfResponse.Empty(404);
+        // Path is /account/action. Only two accounts and three actions exist.
+        var parts = request.Path.Split('/');
+        if (parts.Length != 3 || parts[1] is not ("a" or "b") || parts[2] is not ("use" or "short" or "log"))
+            return CfResponse.Empty(404);
+        using var objects = env.GetDurableObject("PROBE");
+        using var stub = objects.GetByName(parts[1]);
+        return await stub.FetchAsync(request);
+    }
+}
+
+// Streams only while a lease is active. A request renews the lease, and an alarm ends it.
+[DurableObject("LeaseProbe")]
+public sealed class LeaseProbe : DurableObjectBase
+{
+    private const int MaxFrame = 1024;
+
+    private readonly string _instance = Guid.NewGuid().ToString("N")[..8];
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private bool _loaded;
+    private string _account = "";
+    private string _log = "";
+    private string _saved = "";
+    private long _lease;
+    private Task? _loop;
+    private CancellationTokenSource? _stop;
+    private CfSocket? _socket;
+    private bool _connected;
+    private bool _awaitingPong;
+
+    private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    public override async Task<CfResponse> FetchAsync(CfRequest request)
+    {
+        var parts = request.Path.Split('/');
+        await _gate.WaitAsync();
+        try
+        {
+            await LoadAsync(parts[1]);
+            if (parts[2] == "log") return CfResponse.Text(_log);
+            _lease = Now + Number(parts[2] == "use" ? "LEASE_MS" : "SHORT_LEASE_MS");
+            await State.Storage.PutStringAsync("lease", _lease.ToString());
+            await ConnectAsync("request");
+            await ScheduleAsync();
+            return CfResponse.Text($"{_instance} {(_connected ? "up" : "down")} {_saved}");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public override async Task AlarmAsync()
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            await LoadAsync("");
+            if (Now >= _lease)
+            {
+                if (_stop is not null) await _stop.CancelAsync();
+                if (_loop is not null) await _loop;
+                await LogAsync("lease-end");
+                return;
+            }
+            await ConnectAsync("alarm");
+            await ScheduleAsync();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private long Number(string name) => long.Parse(Env.GetVar(name));
+
+    // Account a also wakes up regularly, to compare with b, which only has the lease alarm.
+    private Task ScheduleAsync()
+    {
+        var next = _account == "a" ? Math.Min(_lease, Now + Number("WATCH_MS")) : _lease;
+        return State.Storage.SetAlarmAsync(DateTimeOffset.FromUnixTimeMilliseconds(next));
+    }
+
+    private async Task LoadAsync(string account)
+    {
+        if (_loaded) return;
+        // An alarm has no request path, so the account name is stored.
+        _account = await State.Storage.GetStringAsync("account") ?? account;
+        _log = await State.Storage.GetStringAsync("log") ?? "";
+        _saved = await State.Storage.GetStringAsync("saved") ?? "none";
+        _lease = long.Parse(await State.Storage.GetStringAsync("lease") ?? "0");
+        await State.Storage.PutStringAsync("account", _account);
+        _loaded = true;
+        await LogAsync("start");
+    }
+
+    private Task LogAsync(string message)
+    {
+        _log += $"{Now} {_instance} {message}\n";
+        if (_log.Length > 60000) _log = _log[^50000..];
+        return State.Storage.PutStringAsync("log", _log);
+    }
+
+    private async Task ConnectAsync(string reason)
+    {
+        if (_loop is { IsCompleted: false }) return;
+        await LogAsync("open-by-" + reason);
+        var ready = new TaskCompletionSource();
+        _stop = new CancellationTokenSource();
+        _loop = RunAsync(ready, _stop.Token);
+        await ready.Task;
+    }
+
+    private async Task RunAsync(TaskCompletionSource firstAttempt, CancellationToken stop)
+    {
+        var delay = 1000;
+        while (!stop.IsCancellationRequested)
+        {
+            var reason = "closed";
+            try
+            {
+                await SessionAsync(() => { delay = 1000; firstAttempt.TrySetResult(); }, stop);
+            }
+            catch (Exception error)
+            {
+                reason = error.GetBaseException().Message;
+            }
+            _connected = false;
+            _socket = null;
+            await LogAsync(stop.IsCancellationRequested ? "disconnected" : "lost " + reason);
+            firstAttempt.TrySetResult();
+            if (stop.IsCancellationRequested) return;
+            try { await Task.Delay(delay, stop); } catch (OperationCanceledException) { return; }
+            delay = Math.Min(delay * 2, 60000);
+        }
+    }
+
+    private async Task SessionAsync(Action connected, CancellationToken stop)
+    {
+        // The destination comes from deployment settings, never from a request.
+        using var socket = await CfSocket.ConnectAsync(Env.GetVar("BROKER_HOST"), (int)Number("BROKER_PORT"),
+            new CfSocketOptions
+            {
+                SecureTransport = Env.TryGetVar("BROKER_TLS") == "off"
+                    ? CfSocketSecureTransport.Off : CfSocketSecureTransport.On
+            });
+        using var stream = socket.AsStream();
+        _socket = socket;
+        var keepAlive = (int)Number("KEEP_ALIVE_SECONDS");
+        var client = Text("probe" + Guid.NewGuid().ToString("N")[..16]);
+        await socket.WriteAsync(Frame(0x10, Join(
+            new byte[] { 0, 4, 77, 81, 84, 84, 4, 2, (byte)(keepAlive >> 8), (byte)keepAlive }, client)));
+        var (type, body) = await ReadFrameAsync(stream);
+        if (type != 0x20 || body.Length != 2 || body[1] != 0) throw new IOException("connection refused");
+        var topic = Text(Env.GetVar("TOPIC_PREFIX") + "/" + _account);
+        await socket.WriteAsync(Frame(0x82, Join(new byte[] { 0, 1 }, topic, new byte[] { 0 })));
+        (type, body) = await ReadFrameAsync(stream);
+        if (type != 0x90 || body.Length != 3 || body[2] != 0) throw new IOException("subscription refused");
+        _connected = true;
+        _awaitingPong = false;
+        await LogAsync("connected");
+        connected();
+
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var pings = PingAsync(socket, keepAlive * 500, end.Token, stop);
+        try
+        {
+            while (true)
+            {
+                (type, body) = await ReadFrameAsync(stream);
+                if (type == 0xd0) { _awaitingPong = false; continue; }
+                // Retained messages are old by definition, and any other topic is an error.
+                if ((type & 0xf0) != 0x30) throw new IOException("unexpected frame");
+                if ((type & 1) != 0) continue;
+                if (!body.AsSpan().StartsWith(topic)) throw new IOException("wrong topic");
+                var payload = Encoding.UTF8.GetString(body, topic.Length, body.Length - topic.Length);
+                // The payload is "sequence sent-time" from our own publisher.
+                var fields = payload.Split(' ');
+                if (fields.Length != 2 || !int.TryParse(fields[0], out var sequence) || !long.TryParse(fields[1], out var sent))
+                    continue;
+                _saved = $"{sequence} {Now}";
+                await State.Storage.PutStringAsync("saved", _saved);
+                await LogAsync($"reading {sequence} {Now - sent}");
+            }
+        }
+        finally
+        {
+            end.Cancel();
+            await pings;
+        }
+    }
+
+    private async Task PingAsync(CfSocket socket, int interval, CancellationToken end, CancellationToken stop)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(interval, end);
+                if (_awaitingPong) break;
+                _awaitingPong = true;
+                await socket.WriteAsync(new byte[] { 0xc0, 0 });
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception) { return; }
+        try
+        {
+            if (stop.IsCancellationRequested) await socket.WriteAsync(new byte[] { 0xe0, 0 });
+            // Ends the pending read, both when the lease ends and when the broker is silent.
+            await socket.CloseAsync();
+        }
+        catch (Exception) { }
+    }
+
+    private static async Task<(int, byte[])> ReadFrameAsync(Stream stream)
+    {
+        var one = new byte[1];
+        await stream.ReadExactlyAsync(one);
+        int type = one[0], length = 0, shift = 0;
+        do
+        {
+            if (shift > 21) throw new IOException("bad length");
+            await stream.ReadExactlyAsync(one);
+            length |= (one[0] & 127) << shift;
+            shift += 7;
+        } while ((one[0] & 128) != 0);
+        if (length > MaxFrame) throw new IOException("frame too large");
+        var body = new byte[length];
+        await stream.ReadExactlyAsync(body);
+        return (type, body);
+    }
+
+    private static byte[] Text(string value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        return Join(new byte[] { (byte)(bytes.Length >> 8), (byte)bytes.Length }, bytes);
+    }
+
+    // Every frame sent here is shorter than 128 bytes, so its length fits in one byte.
+    private static byte[] Frame(byte type, byte[] body) =>
+        body.Length < 128 ? Join(new byte[] { type, (byte)body.Length }, body) : throw new IOException("frame too large");
+
+    private static byte[] Join(params byte[][] parts)
+    {
+        using var all = new MemoryStream();
+        foreach (var part in parts) all.Write(part, 0, part.Length);
+        return all.ToArray();
+    }
+}

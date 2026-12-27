@@ -1,0 +1,7 @@
+<Project>
+  <!-- The parent SDK globs nested obj/**/*.cs. Keep generated sources in its excluded obj tree. -->
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../../../obj/cfsocket/cloud/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../../../bin/cfsocket/cloud/</BaseOutputPath>
+  </PropertyGroup>
+</Project>

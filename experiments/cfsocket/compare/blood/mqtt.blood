@@ -1,0 +1,90 @@
+namespace mqtt
+
+// The same contract as core.ts. The host owns the socket and calls these pure functions.
+// Results: 0 needs more bytes, 1 CONNACK, 2 SUBACK, 3 PINGRESP, 4 reading, 5 ignored, 6 error.
+
+/// Parses one frame. `out` receives the consumed bytes, the sequence and the sent time as
+/// two halves. A reading has the payload "sequence milliseconds".
+@export("mqtt_parse")
+pub fn parse(input: [u8], topic: [u8], mut out: [u32]) -> u32 {
+    if out.len() < 4 { return 6 }
+    out[0] = 0
+    if input.len() < 2 { return 0 }
+    let length: u64 = 0
+    let scale: u64 = 1
+    let at: u64 = 1
+    let more = true
+    while more {
+        if at > 4 { return 6 }
+        if at >= input.len() { return 0 }
+        let b = input[at]
+        length += (b & 127).to_u64() * scale
+        scale *= 128
+        at += 1
+        more = b >= 128
+    }
+    if length > 1024 { return 6 }
+    let end = at + length
+    if input.len() < end { return 0 }
+    out[0] = end.to_u32()
+    let kind = input[0]
+    if kind == 0x20 { return if length == 2 && input[at + 1] == 0 { 1 } else { 6 } }
+    if kind == 0x90 { return if length == 3 && input[at + 2] == 0 { 2 } else { 6 } }
+    if kind == 0xd0 { return if length == 0 { 3 } else { 6 } }
+    if kind & 0xf0 != 0x30 { return 6 }
+    if kind & 1 != 0 { return 5 }
+    if length < 2 + topic.len() { return 6 }
+    let size = input[at].to_u64() * 256 + input[at + 1].to_u64()
+    if size != topic.len() { return 6 }
+    for i in 0..size {
+        if input[at + 2 + i] != topic[i] { return 6 }
+    }
+    let p = at + 2 + size
+    let sequence: u64 = 0
+    let digits: u64 = 0
+    while p < end && input[p] >= 48 && input[p] <= 57 {
+        sequence = sequence * 10 + (input[p] - 48).to_u64()
+        digits += 1
+        if digits > 9 { return 5 }
+        p += 1
+    }
+    if digits == 0 || p >= end || input[p] != 32 { return 5 }
+    p += 1
+    let sent: u64 = 0
+    digits = 0
+    while p < end && input[p] >= 48 && input[p] <= 57 {
+        sent = sent * 10 + (input[p] - 48).to_u64()
+        digits += 1
+        if digits > 15 { return 5 }
+        p += 1
+    }
+    if digits == 0 || p != end { return 5 }
+    out[1] = sequence.to_u32()
+    out[2] = (sent / 4294967296).to_u32()
+    out[3] = (sent % 4294967296).to_u32()
+    4
+}
+
+/// Writes CONNECT and returns its length, or 0 if it does not fit.
+@export("mqtt_connect")
+pub fn connect(keep_alive: u32, client: [u8], mut out: [u8]) -> u32 {
+    let body = 12 + client.len()
+    if body > 127 || out.len() < body + 2 || keep_alive > 65535 { return 0 }
+    let head: Vec<u8> = [0x10, body.to_u8(), 0, 4, 77, 81, 84, 84, 4, 2,
+        (keep_alive / 256).to_u8(), (keep_alive % 256).to_u8(), 0, client.len().to_u8()]
+    for i in 0..head.len() { out[i] = head[i] }
+    for i in 0..client.len() { out[14 + i] = client[i] }
+    (body + 2).to_u32()
+}
+
+/// Writes SUBSCRIBE at QoS 0 and returns its length, or 0 if it does not fit.
+@export("mqtt_subscribe")
+pub fn subscribe(topic: [u8], mut out: [u8]) -> u32 {
+    let body = 5 + topic.len()
+    if topic.len() == 0 || body > 127 || out.len() < body + 2 { return 0 }
+    let head: Vec<u8> = [0x82, body.to_u8(), 0, 1, 0, topic.len().to_u8()]
+    for i in 0..head.len() { out[i] = head[i] }
+    for i in 0..topic.len() { out[6 + i] = topic[i] }
+    out[6 + topic.len()] = 0
+    (body + 2).to_u32()
+}

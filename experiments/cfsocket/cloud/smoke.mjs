@@ -1,4 +1,5 @@
-// Local check with a fake broker on loopback. Needs WRANGLER_JS.
+// Local check with a fake broker on loopback. Needs WRANGLER_JS. CONFIG selects another
+// Wrangler file and OFFSET moves the ports, so that several versions can run at once.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -9,6 +10,8 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const started = Date.now();
+const offset = Number(process.env.OFFSET ?? 0);
+const [brokerPort, port, inspector] = [18887, 18798, 19798].map(x => x + offset * 20);
 const log = (...args) => console.log(((Date.now() - started) / 1000).toFixed(1).padStart(5), ...args);
 const state = mkdtempSync(join(tmpdir(), "lease-"));
 const accounts = Object.fromEntries(["a", "b"].map(x => [x, { connects: 0, disconnects: 0, pings: 0, socket: null }]));
@@ -48,11 +51,11 @@ const broker = createServer(socket => {
 let wrangler;
 async function start() {
   const vars = {
-    PROBE_TOKEN: "local", BROKER_HOST: "127.0.0.1", BROKER_PORT: 18887, BROKER_TLS: "off", TOPIC_PREFIX: "local",
+    PROBE_TOKEN: "local", BROKER_HOST: "127.0.0.1", BROKER_PORT: brokerPort, BROKER_TLS: "off", TOPIC_PREFIX: "local",
     KEEP_ALIVE_SECONDS: 2, LEASE_MS: 25000, SHORT_LEASE_MS: 2000, WATCH_MS: 4000,
   };
-  wrangler = spawn(process.execPath, [process.env.WRANGLER_JS, "dev", "--local", "--ip", "127.0.0.1", "--port", "18798",
-    "--inspector-port", "19798", "--persist-to", state, ...Object.entries(vars).flatMap(([k, v]) => ["--var", k + ":" + v])],
+  wrangler = spawn(process.execPath, [process.env.WRANGLER_JS, "dev", ...(process.env.CONFIG ? ["-c", process.env.CONFIG] : []), "--local", "--ip", "127.0.0.1", "--port", String(port),
+    "--inspector-port", String(inspector), "--persist-to", state, ...Object.entries(vars).flatMap(([k, v]) => ["--var", k + ":" + v])],
     { detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: "false" }, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   const ready = new Promise((resolve, reject) => {
@@ -71,7 +74,7 @@ async function kill() {
   await gone;
 }
 async function call(path, token = "local") {
-  const response = await fetch("http://127.0.0.1:18798" + path, { headers: { "x-probe-token": token }, signal: AbortSignal.timeout(15000) });
+  const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { "x-probe-token": token }, signal: AbortSignal.timeout(15000) });
   return { status: response.status, body: await response.text() };
 }
 async function until(what, check, milliseconds) {
@@ -80,7 +83,7 @@ async function until(what, check, milliseconds) {
 }
 const { a, b } = accounts;
 
-broker.listen(18887, "127.0.0.1");
+broker.listen(brokerPort, "127.0.0.1");
 await once(broker, "listening");
 try {
   await start();
@@ -88,8 +91,9 @@ try {
   assert.equal((await call("/c/use")).status, 404);
   assert.deepEqual([a.connects, b.connects], [0, 0], "nothing may connect before a user does");
 
-  const first = await Promise.all(["/a/use", "/a/use", "/b/use", "/b/use"].map(x => call(x)));
+  // Taken before the request, so the lease cannot end earlier than this plus 25 seconds.
   const leased = Date.now();
+  const first = await Promise.all(["/a/use", "/a/use", "/b/use", "/b/use"].map(x => call(x)));
   for (const x of first) assert.match(x.body, /^\w{8} up none$/);
   assert.deepEqual([a.connects, b.connects], [1, 1]);
   publish("a", 1);

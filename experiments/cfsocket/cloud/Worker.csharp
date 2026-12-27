@@ -90,10 +90,10 @@ public sealed class LeaseProbe : DurableObjectBase
 
     private long Number(string name) => long.Parse(Env.GetVar(name));
 
-    // Account a also wakes up regularly, to compare with b, which only has the lease alarm.
+    // Accounts b and n* only have the lease alarm, to compare with the others.
     private Task ScheduleAsync()
     {
-        var next = _account == "a" ? Math.Min(_lease, Now + Number("WATCH_MS")) : _lease;
+        var next = _account[0] is not ('b' or 'n') ? Math.Min(_lease, Now + Number("WATCH_MS")) : _lease;
         return State.Storage.SetAlarmAsync(DateTimeOffset.FromUnixTimeMilliseconds(next));
     }
 

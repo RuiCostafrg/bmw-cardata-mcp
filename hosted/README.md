@@ -71,6 +71,17 @@ npm test
 The tests run the Worker locally with a fake BMW. `ONLINE=1 npm test` also
 reads the public identity documents of Claude and VS Code.
 
+## Deploy
+
+Copy `wrangler.jsonc` to `wrangler.local.jsonc`, which Git ignores, and set the real
+`PUBLIC_ORIGIN` and KV namespace ID there. Keep `INVITES` in a private JSON file
+outside the repository.
+
+```sh
+npx wrangler kv namespace create bmw-cardata-oauth
+npx wrangler deploy -c wrangler.local.jsonc --secrets-file FILE
+```
+
 ## Settings
 
 | Name | Kind | Value |

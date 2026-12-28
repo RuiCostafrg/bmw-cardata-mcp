@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { fakeBmw } from "./fake-bmw.mjs";
 import { fakeMqtt } from "./fake-mqtt.mjs";
 
@@ -15,6 +16,7 @@ let now = Date.parse("2026-12-28T09:00:00Z"), checks = 0;
 Date.now = () => now;
 const RealDate = Date;
 globalThis.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [now])); } };
+const latitude = "vehicle.cabin.infotainment.navigation.currentLocation.latitude";
 const minute = 60_000, day = 1440 * minute;
 const ok = name => console.log(` ok ${++checks} ${name}`);
 const client = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", person = "11111111-1111-4111-8111-111111111111";
@@ -66,11 +68,17 @@ function setup() {
   ok("only listed codes work, short ones never do and an empty list invites nobody");
 }
 {
-  const { bmw, connect, read } = setup();
+  const { bmw, connect, read, account, key } = setup();
   await connect();
   const first = await read();
   assert.equal(first.data["vehicle.vehicle.travelledDistance"].value, "111");
-  assert.doesNotMatch(first.text, /secret-place|WBA0/);
+  assert.equal(first.data[latitude].value, "48.1");
+  assert.doesNotMatch(first.text, /unlisted|WBA0/);
+  assert.deepEqual(bmw.log.requested, readFileSync(new URL("../../descriptors.txt", import.meta.url), "utf8").trim().split("\n"));
+  assert.equal(first.valuesBmwDoesNotHaveForThisCar, bmw.log.requested.length - 5);
+  const all = JSON.parse((await account.call(key, { do: "read", section: "telemetry", car: 1, listEmpty: true })).text);
+  assert.ok(all.valuesBmwDoesNotHaveForThisCar.includes("vehicle.drivetrain.fuelSystem.level"));
+  assert.equal(all.valuesBmwDoesNotHaveForThisCar.includes(latitude), false);
   assert.equal(first.carLastReportedHoursAgo, 73);
   assert.equal("vehicle.drivetrain.fuelSystem.level" in first.data, false);
   const used = bmw.log.requests;
@@ -80,7 +88,7 @@ function setup() {
   now += 6 * minute;
   assert.equal((await read()).askedBmwMinutesAgo, 0);
   assert.equal(bmw.log.requests, used + 1);
-  ok("readings show their age, stay without location or VIN and are reused for 10 minutes");
+  ok("readings show their age, include all listed values, stay without VIN and are reused for 10 minutes");
 }
 {
   const { bmw, connect, read, account, key } = setup();
@@ -174,10 +182,11 @@ const at = ms => new RealDate(ms).toISOString();
   now += 11 * minute;
   assert.equal((await read()).liveUpdates, "on"); // Read again after connecting, so nothing is missing from here on.
   const used = bmw.log.requests;
-  mqtt.send(person, car, { [km]: { value: 200, unit: "km", timestamp: at(now) }, "vehicle.cabin.infotainment.navigation.currentLocation.latitude": { value: 1, timestamp: at(now) } });
+  mqtt.send(person, car, { [km]: { value: 200, unit: "km", timestamp: at(now) }, [latitude]: { value: 1, timestamp: at(now) }, "vehicle.unknown": { value: 1, timestamp: at(now) } });
   await until(async () => (await read()).data[km].value === 200, "the new value");
   assert.equal((await read()).carLastReportedHoursAgo, 0);
-  assert.doesNotMatch((await read()).text, /latitude/);
+  assert.equal((await read()).data[latitude].value, 1);
+  assert.doesNotMatch((await read()).text, /unknown/);
   now += 30 * minute;
   for (const [what, ...args] of [
     ["older", { [km]: { value: 1, timestamp: at(now - 40 * minute) } }], ["from the future", { [km]: { value: 2, timestamp: at(now + 10 * minute) } }],

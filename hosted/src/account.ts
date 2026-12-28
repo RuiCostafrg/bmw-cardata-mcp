@@ -1,11 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { api, Failure, renew, type Tokens } from "./bmw.ts";
 import type { Env } from "./env.ts";
+import { fields } from "./fields.ts";
 import { keyId, open, seal } from "./seal.ts";
 import { type Credentials, Stream } from "./stream.ts";
 
 export type Section = "vehicle" | "telemetry" | "tyres";
-export type Action = { do: "status" } | { do: "disconnect" } | { do: "read"; section: Section; car: number };
+export type Action = { do: "status" } | { do: "disconnect" } | { do: "read"; section: Section; car: number; listEmpty?: boolean };
 export interface Answer { text: string; failed: boolean; ended?: boolean }
 
 interface Reading { at: number; data: unknown }
@@ -14,7 +15,8 @@ interface Login {
   tokens: Tokens;
   cars: string[];
   carsAt: number;
-  container?: string;
+  /** BMW's ID of the data list. Older logins have "container", which held fewer values. */
+  dataList?: string;
   readings: Record<string, Reading>;
 }
 interface Stored { sealed: Uint8Array; usedAt: number }
@@ -29,18 +31,9 @@ const minute = 60_000, day = 24 * 60 * minute;
 const dailyRequests = 50, freshFor = 10 * minute, keepUnused = 30 * day, maxLogins = 5;
 /** The stream stays open this long after the last request. While it is open, BMW is asked again only once an hour. */
 const leaseFor = 15 * minute, freshWhileLive = 60 * minute;
-const containerName = "CarData MCP hosted";
-/** No location, trips or charging history. */
-const fields = [
-  "vehicle.vehicle.travelledDistance", "vehicle.drivetrain.totalRemainingRange", "vehicle.drivetrain.lastRemainingRange",
-  "vehicle.drivetrain.fuelSystem.level", "vehicle.drivetrain.fuelSystem.remainingFuel",
-  "vehicle.drivetrain.electricEngine.charging.status", "vehicle.drivetrain.electricEngine.remainingElectricRange",
-  "vehicle.powertrain.electric.battery.stateOfCharge.displayed", "vehicle.powertrain.electric.battery.stateOfCharge.target",
-  "vehicle.electricalSystem.battery.stateOfCharge", "vehicle.body.hood.isOpen", "vehicle.body.trunk.isOpen", "vehicle.body.trunk.isLocked",
-  "vehicle.cabin.door.lock.status", "vehicle.cabin.door.status",
-  "vehicle.chassis.axle.row1.wheel.left.tire.pressure", "vehicle.chassis.axle.row1.wheel.right.tire.pressure",
-  "vehicle.chassis.axle.row2.wheel.left.tire.pressure", "vehicle.chassis.axle.row2.wheel.right.tire.pressure",
-];
+/** A data list at BMW cannot be changed, so a new selection of values needs a new name. */
+const dataListName = "CarData MCP hosted full";
+const known = new Set(fields);
 const list = (body: unknown, name: string): Record<string, unknown>[] => {
   const items = Array.isArray(body) ? body : (body as Record<string, unknown> | null)?.[name];
   return Array.isArray(items) ? items.filter(x => x && typeof x === "object") : [];
@@ -115,7 +108,7 @@ export class Account extends DurableObject<Env> {
       const cars = login.cars.map((vin, i) => `${i + 1} (ends in ${vin.slice(-4)})`).join(", ");
       return `Your BMW account is connected. Cars: ${cars || "none where you are the main user"}. BMW requests left today: ${dailyRequests - await this.#used()}. Live updates: ${this.#liveState(login)}.`;
     }
-    return this.#read(login, save, action.section, action.car);
+    return this.#read(login, save, action.section, action.car, action.listEmpty);
   }
 
   /** Opens the stream on a request and keeps it open a while. Nothing is received when nobody uses the server. */
@@ -157,16 +150,17 @@ export class Account extends DurableObject<Env> {
       message = JSON.parse(new TextDecoder().decode(payload));
     } catch { return; }
     if (message?.vin !== vin || !message.data || typeof message.data !== "object") return;
-    const known = this.#updates.get(vin) ?? {};
-    for (const name of fields) {
-      const { value, unit, timestamp } = message.data[name] ?? {};
+    const newest = this.#updates.get(vin) ?? {};
+    for (const [name, field] of Object.entries(message.data)) {
+      if (!known.has(name)) continue;
+      const { value, unit, timestamp } = field ?? {};
       const time = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
-      if (!["string", "number", "boolean"].includes(typeof value) || String(value).length > 200) continue;
-      if (!(time <= Date.now() + minute) || time <= timeOf(known[name])) continue;
-      known[name] = { value: value as Field["value"], timestamp: new Date(time).toISOString(), ...(typeof unit === "string" && unit.length <= 20 && { unit }) };
+      if (!["string", "number", "boolean"].includes(typeof value) || String(value).length > 4000) continue;
+      if (!(time <= Date.now() + minute) || time <= timeOf(newest[name])) continue;
+      newest[name] = { value: value as Field["value"], timestamp: new Date(time).toISOString(), ...(typeof unit === "string" && unit.length <= 20 && { unit }) };
       this.#unsaved = true;
     }
-    this.#updates.set(vin, known);
+    this.#updates.set(vin, newest);
   }
 
   /** Keeps streamed values for later, encrypted like everything else. */
@@ -200,12 +194,12 @@ export class Account extends DurableObject<Env> {
     return this.ctx.storage.setAlarm(this.#live ? Math.min(this.#live.until, Date.now() + minute) : Date.now() + day);
   }
 
-  async #read(login: Login, save: Save, section: Section, car: number): Promise<string> {
+  async #read(login: Login, save: Save, section: Section, car: number, listEmpty?: boolean): Promise<string> {
     const vin = login.cars[car - 1];
     if (!vin) throw new Failure(login.cars.length ? `Choose a car from 1 to ${login.cars.length}.` : "BMW lists no car where you are the main user.");
     const slot = vin + "/" + section, saved = login.readings[slot];
     const present = (reading: Reading, problem?: string) => section !== "telemetry" ? show(vin, car, reading, problem)
-      : show(vin, car, { ...reading, data: this.#newest(vin, reading.data) }, problem, this.#liveState(login));
+      : show(vin, car, { ...reading, data: this.#newest(vin, reading.data) }, problem, this.#liveState(login), listEmpty);
     // Without a gap in the stream since the last request, the saved reading and the updates are complete.
     const since = section === "telemetry" ? this.#live?.stream.since : undefined;
     const fresh = saved && since !== undefined && saved.at > since ? freshWhileLive : freshFor;
@@ -229,23 +223,23 @@ export class Account extends DurableObject<Env> {
   }
 
   async #telemetry(login: Login, save: Save, vin: string): Promise<unknown> {
-    if (!login.container) {
+    if (!login.dataList) {
       const existing = list(await this.#request(login, save, "containers"), "containers")
-        .find(x => x.name === containerName && (x.state ?? "ACTIVE") === "ACTIVE");
+        .find(x => x.name === dataListName && (x.state ?? "ACTIVE") === "ACTIVE");
       const container = existing ?? await this.#request(login, save, "containers",
-        { name: containerName, purpose: "Personal vehicle data", technicalDescriptors: fields }) as Record<string, unknown> | null;
+        { name: dataListName, purpose: "Personal vehicle data", technicalDescriptors: fields }) as Record<string, unknown> | null;
       const id = container?.containerId;
       if (typeof id !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(id)) throw new Failure("BMW did not set up the data list. Try again later.");
-      login.container = id;
+      login.dataList = id;
       await save(login);
     }
     try {
-      const body = await this.#request(login, save, `vehicles/${vin}/telematicData?containerId=${login.container}`) as { telematicData?: Record<string, unknown> } | null;
-      return Object.fromEntries(Object.entries(body?.telematicData ?? {}).filter(([name, value]) => fields.includes(name)
+      const body = await this.#request(login, save, `vehicles/${vin}/telematicData?containerId=${login.dataList}`) as { telematicData?: Record<string, unknown> } | null;
+      return Object.fromEntries(Object.entries(body?.telematicData ?? {}).filter(([name, value]) => known.has(name)
         && (value as { value?: unknown } | null)?.value != null));
     } catch (error) {
       if (error instanceof Failure && error.kind === "refused") {
-        delete login.container; // It may have been deleted at BMW. The next read looks for it again.
+        delete login.dataList; // It may have been deleted at BMW. The next read looks for it again.
         await save(login);
       }
       throw error;
@@ -332,23 +326,28 @@ export class Account extends DurableObject<Env> {
 const today = () => new Date().toISOString().slice(0, 10);
 const quotaReached = () => new Failure("The 50 BMW requests of today are used up. They reset at midnight UTC.", "quota");
 
-/** When the car itself last sent something. BMW calculates the total range on request, so its time says nothing about the car. */
+/** BMW calculates these on request, so their time says nothing about the car. */
+const calculated = ["vehicle.drivetrain.totalRemainingRange", "vehicle.electricalSystem.battery.serviceDemand.recharge", "vehicle.electricalSystem.battery.serviceDemand.replace"];
+
+/** When the car itself last sent something. */
 function lastReport(data: unknown): number | undefined {
   const times = Object.entries((data ?? {}) as Record<string, { timestamp?: unknown } | null>)
-    .filter(([name]) => name.startsWith("vehicle.") && name !== "vehicle.drivetrain.totalRemainingRange")
+    .filter(([name]) => name.startsWith("vehicle.") && !calculated.includes(name))
     .map(([, value]) => Date.parse(String(value?.timestamp))).filter(Number.isFinite);
   return times.length ? Math.max(...times) : undefined;
 }
 
 const timeOf = (field: Partial<Field> | undefined) => Date.parse(field?.timestamp ?? "") || 0;
 
-function show(vin: string, car: number, reading: Reading, problem?: string, liveUpdates?: string): string {
+function show(vin: string, car: number, reading: Reading, problem?: string, liveUpdates?: string, listEmpty?: boolean): string {
+  const empty = liveUpdates ? fields.filter(name => !(name in (reading.data as Fields))) : [];
   const reported = lastReport(reading.data);
   return JSON.stringify({
     car, askedBmwMinutesAgo: Math.floor((Date.now() - reading.at) / minute),
     ...(reported && { carLastReportedUtc: new Date(reported).toISOString(), carLastReportedHoursAgo: Math.floor((Date.now() - reported) / (60 * minute)) }),
     ...(liveUpdates && { liveUpdates }),
     ...(problem && { warning: "This is the last saved reading and may be outdated. " + problem }),
+    ...(empty.length && { valuesBmwDoesNotHaveForThisCar: listEmpty ? empty : empty.length }),
     data: reading.data,
   }).replaceAll(new RegExp(vin, "gi"), "[hidden]");
 }

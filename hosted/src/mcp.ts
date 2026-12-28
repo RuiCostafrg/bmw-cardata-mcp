@@ -24,9 +24,10 @@ function build(run: Run): McpServer {
   }, args => run({ do: "read", section: "vehicle", car: args.car }));
   server.registerTool("car_status", {
     title: "Car status",
-    description: "Last reported mileage, range, fuel, charge, doors, locks and tyre pressures. While the user is active, new values from the car arrive live. Tell the user when the car last reported (carLastReportedHoursAgo), not when BMW was asked. Single values can be older, see their timestamps. The first use adds a data list named CarData MCP hosted to the user's BMW account.",
-    inputSchema: car, annotations: { ...reads, readOnlyHint: false, destructiveHint: false },
-  }, args => run({ do: "read", section: "telemetry", car: args.car }));
+    description: "Everything the car last reported, such as mileage, range, fuel, charge, doors, windows, tyre pressures, service, warnings, trips and location. Only values that BMW has for this car are returned, so an electric car has more about charging. Mention the location only when the user asks for it. While the user is active, new values from the car arrive live. Tell the user when the car last reported (carLastReportedHoursAgo), not when BMW was asked. Single values can be older, see their timestamps. The first use adds a data list named CarData MCP hosted full to the user's BMW account.",
+    inputSchema: car.extend({ listEmpty: z.boolean().default(false).describe("Also list the names of the values that BMW does not have for this car") }),
+    annotations: { ...reads, readOnlyHint: false, destructiveHint: false },
+  }, args => run({ do: "read", section: "telemetry", car: args.car, listEmpty: args.listEmpty }));
   server.registerTool("tyre_diagnosis", {
     title: "Tyre diagnosis", description: "BMW tyre wear and condition diagnosis.", inputSchema: car, annotations: reads,
   }, args => run({ do: "read", section: "tyres", car: args.car }));

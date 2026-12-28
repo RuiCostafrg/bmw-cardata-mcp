@@ -34,7 +34,7 @@ ${notice(problem)}
 Access goes to <strong>${escape(details.redirectHost)}</strong>.</p>
 ${details.redirectIsLoopback
     ? "<p><strong>This gives access to an app on your own device.</strong> Continue only if you just started connecting from it.</p>" : ""}
-<p>It can read data such as mileage, range, doors and tyres. It cannot control your car or see where it is.</p>
+<p>It can read everything that BMW shares about your car, such as mileage, doors, service, trips and charging. <strong>This includes where the car is and its navigation destination.</strong> It cannot control your car.</p>
 <form method="post">
 <input type="hidden" name="handle" value="${escape(handle)}">
 <label>Invite code

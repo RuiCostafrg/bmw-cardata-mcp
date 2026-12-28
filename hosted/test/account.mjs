@@ -60,12 +60,14 @@ function setup() {
   const first = await read();
   assert.equal(first.data["vehicle.vehicle.travelledDistance"].value, "111");
   assert.doesNotMatch(first.text, /secret-place|WBA0/);
+  assert.equal(first.carLastReportedHoursAgo, 73);
+  assert.equal("vehicle.drivetrain.fuelSystem.level" in first.data, false);
   const used = bmw.log.requests;
   now += 5 * minute;
-  assert.equal((await read()).ageMinutes, 5);
+  assert.equal((await read()).askedBmwMinutesAgo, 5);
   assert.equal(bmw.log.requests, used);
   now += 6 * minute;
-  assert.equal((await read()).ageMinutes, 0);
+  assert.equal((await read()).askedBmwMinutesAgo, 0);
   assert.equal(bmw.log.requests, used + 1);
   ok("readings show their age, stay without location or VIN and are reused for 10 minutes");
 }
@@ -77,7 +79,7 @@ function setup() {
   assert.equal(bmw.log.requests, 50);
   const old = await read();
   assert.match(old.warning, /outdated.*50 BMW requests/);
-  assert.ok(old.ageMinutes > 60);
+  assert.ok(old.askedBmwMinutesAgo > 60);
   assert.equal((await read("tyres")).failed, true);
   await account.call(key, { do: "disconnect" });
   await connect();
@@ -117,7 +119,7 @@ function setup() {
   assert.equal((await read("telemetry", undefined, 2)).failed, true);
   now += day;
   const other = await read();
-  assert.equal(other.ageMinutes, 0);
+  assert.equal(other.askedBmwMinutesAgo, 0);
   people[person].cars = [];
   now += day;
   assert.match((await read()).text, /no car/);

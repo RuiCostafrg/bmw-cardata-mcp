@@ -24,7 +24,7 @@ function build(run: Run): McpServer {
   }, args => run({ do: "read", section: "vehicle", car: args.car }));
   server.registerTool("car_status", {
     title: "Car status",
-    description: "Last reported mileage, range, fuel, charge, doors, locks and tyre pressures. Always tell the user the age of the values. The first use adds a data list named CarData MCP hosted to the user's BMW account.",
+    description: "Last reported mileage, range, fuel, charge, doors, locks and tyre pressures. Tell the user when the car last reported (carLastReportedHoursAgo), not when BMW was asked. Single values can be older, see their timestamps. The first use adds a data list named CarData MCP hosted to the user's BMW account.",
     inputSchema: car, annotations: { ...reads, readOnlyHint: false, destructiveHint: false },
   }, args => run({ do: "read", section: "telemetry", car: args.car }));
   server.registerTool("tyre_diagnosis", {

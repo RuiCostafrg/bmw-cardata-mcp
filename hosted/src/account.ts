@@ -137,7 +137,8 @@ export class Account extends DurableObject<Env> {
     }
     try {
       const body = await this.#request(login, save, `vehicles/${vin}/telematicData?containerId=${login.container}`) as { telematicData?: Record<string, unknown> } | null;
-      return Object.fromEntries(Object.entries(body?.telematicData ?? {}).filter(([name]) => fields.includes(name)));
+      return Object.fromEntries(Object.entries(body?.telematicData ?? {}).filter(([name, value]) => fields.includes(name)
+        && (value as { value?: unknown } | null)?.value != null));
     } catch (error) {
       if (error instanceof Failure && error.kind === "refused") {
         delete login.container; // It may have been deleted at BMW. The next read looks for it again.
@@ -212,9 +213,19 @@ export class Account extends DurableObject<Env> {
 const today = () => new Date().toISOString().slice(0, 10);
 const quotaReached = () => new Failure("The 50 BMW requests of today are used up. They reset at midnight UTC.", "quota");
 
+/** When the car itself last sent something. BMW calculates the total range on request, so its time says nothing about the car. */
+function lastReport(data: unknown): number | undefined {
+  const times = Object.entries((data ?? {}) as Record<string, { timestamp?: unknown } | null>)
+    .filter(([name]) => name.startsWith("vehicle.") && name !== "vehicle.drivetrain.totalRemainingRange")
+    .map(([, value]) => Date.parse(String(value?.timestamp))).filter(Number.isFinite);
+  return times.length ? Math.max(...times) : undefined;
+}
+
 function show(vin: string, car: number, reading: Reading, problem?: string): string {
+  const reported = lastReport(reading.data);
   return JSON.stringify({
-    car, retrievedUtc: new Date(reading.at).toISOString(), ageMinutes: Math.floor((Date.now() - reading.at) / minute),
+    car, askedBmwMinutesAgo: Math.floor((Date.now() - reading.at) / minute),
+    ...(reported && { carLastReportedUtc: new Date(reported).toISOString(), carLastReportedHoursAgo: Math.floor((Date.now() - reported) / (60 * minute)) }),
     ...(problem && { warning: "This is the last saved reading and may be outdated. " + problem }),
     data: reading.data,
   }).replaceAll(new RegExp(vin, "gi"), "[hidden]");

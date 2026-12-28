@@ -55,7 +55,9 @@ export function fakeBmw(people, clients) {
     if (!person.cars.includes(vin)) return [403, {}];
     if (section === "telematicData" && url.searchParams.get("containerId") !== containers.get(id)?.[0].containerId) return [404, {}];
     if (section === "telematicData") return [200, { telematicData: {
-      "vehicle.vehicle.travelledDistance": { value: person.distance, unit: "km", timestamp: "2026-12-28T08:00:00Z" },
+      "vehicle.vehicle.travelledDistance": { value: person.distance, unit: "km", timestamp: "2026-12-25T08:00:00Z" },
+      "vehicle.drivetrain.totalRemainingRange": { value: "500", unit: "km", timestamp: "2026-12-28T09:00:00Z" },
+      "vehicle.drivetrain.fuelSystem.level": { value: null, unit: "%", timestamp: null },
       "vehicle.cabin.infotainment.navigation.currentLocation.latitude": { value: "secret-place" } } }];
     return [200, { vin, model: person.model }];
   }

@@ -2,6 +2,7 @@ import { AuthorizationError, authorizationErrorRedirect, CimdFetchError } from "
 import { type Env, isAllowed, type Props } from "./env.ts";
 import { accountId, authorizeUrl, challenge } from "./github.ts";
 import { isKnownRedirect } from "./redirects.ts";
+import { newKey } from "./seal.ts";
 import { consentPage, messagePage, secure } from "./pages.ts";
 
 const redirect = (headers: Headers, location: string) => {
@@ -45,7 +46,7 @@ async function callback(request: Request, env: Env): Promise<Response> {
   }
   if (!isAllowed(env, githubId))
     return messagePage("No access", "This server is by invitation, and your GitHub account is not on its list yet.", 403, headers);
-  const props: Props = { githubId };
+  const props: Props = { githubId, dataKey: newKey() };
   const { redirectTo } = await oauth.completeAuthorization({
     request: asked, userId: githubId, metadata: {}, scope: asked.scope, props,
   });

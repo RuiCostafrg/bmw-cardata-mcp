@@ -4,6 +4,8 @@ import { mcp } from "./mcp.ts";
 import { isKnownRedirect } from "./redirects.ts";
 import { signIn } from "./sign-in.ts";
 
+export { Account } from "./account.ts";
+
 let provider: OAuthProvider<Env> | undefined;
 
 // The public address is a setting, so the provider is built from the environment on first use.

@@ -6,6 +6,8 @@
   "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
   "preview_urls": false,
+  // Traces record the BMW addresses that are called, and those contain the VIN of a user's car.
+  "observability": { "enabled": false, "logs": { "enabled": false, "invocation_logs": false }, "traces": { "enabled": false } },
   "vars": {
     // The public origin of this Worker, without a trailing slash.
     "PUBLIC_ORIGIN": "http://localhost:8787",
@@ -14,5 +16,8 @@
     "GITHUB_CLIENT_ID": ""
   },
   // GITHUB_CLIENT_SECRET is a Worker secret and never belongs in this file.
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local" }]
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local" }],
+  // One object per person.
+  "durable_objects": { "bindings": [{ "name": "ACCOUNT", "class_name": "Account" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account"] }]
 }

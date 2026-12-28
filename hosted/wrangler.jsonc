@@ -10,12 +10,9 @@
   "observability": { "enabled": false, "logs": { "enabled": false, "invocation_logs": false }, "traces": { "enabled": false } },
   "vars": {
     // The public origin of this Worker, without a trailing slash.
-    "PUBLIC_ORIGIN": "http://localhost:8787",
-    // Numeric GitHub account IDs of the invited people, separated by commas. A login name can be renamed and taken over, an ID cannot.
-    "ALLOWED_GITHUB_IDS": "",
-    "GITHUB_CLIENT_ID": ""
+    "PUBLIC_ORIGIN": "http://localhost:8787"
   },
-  // GITHUB_CLIENT_SECRET is a Worker secret and never belongs in this file.
+  // INVITES is a Worker secret and never belongs in this file.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local" }],
   // One object per person.
   "durable_objects": { "bindings": [{ "name": "ACCOUNT", "class_name": "Account" }] },

@@ -1,24 +1,23 @@
 import { DurableObject } from "cloudflare:workers";
-import { api, Failure, finishLogin, type Pending, renew, startLogin, type Tokens } from "./bmw.ts";
+import { api, Failure, renew, type Tokens } from "./bmw.ts";
 import type { Env } from "./env.ts";
 import { keyId, open, seal } from "./seal.ts";
 
 export type Section = "vehicle" | "telemetry" | "tyres";
-export type Action = { do: "status" } | { do: "connect"; clientId: string } | { do: "disconnect" } | { do: "read"; section: Section; car: number };
-export interface Answer { text: string; failed: boolean }
+export type Action = { do: "status" } | { do: "disconnect" } | { do: "read"; section: Section; car: number };
+export interface Answer { text: string; failed: boolean; ended?: boolean }
 
 interface Reading { at: number; data: unknown }
 interface Login {
   clientId: string;
-  pending?: Pending;
-  tokens?: Tokens;
+  tokens: Tokens;
   cars: string[];
   carsAt: number;
   container?: string;
   readings: Record<string, Reading>;
 }
 interface Stored { sealed: Uint8Array; usedAt: number }
-type Connected = Login & { tokens: Tokens };
+type Save = (value: Login) => Promise<void>;
 
 const minute = 60_000, day = 24 * 60 * minute;
 const dailyRequests = 50, freshFor = 10 * minute, keepUnused = 30 * day, maxLogins = 5;
@@ -40,17 +39,35 @@ const list = (body: unknown, name: string): Record<string, unknown>[] => {
 };
 
 /**
- * One object per person, named after their GitHub ID. It keeps one BMW login per connected app,
+ * One object per person, named after a hash of the account ID that BMW confirmed. It keeps one BMW login per connected app,
  * each encrypted with the key from that app's own access token.
  */
 export class Account extends DurableObject<Env> {
   #last: Promise<unknown> = Promise.resolve();
 
   /** One call at a time, because BMW replaces the refresh token on every renewal. */
+  #queue<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.#last.then(work);
+    this.#last = result.catch(() => {});
+    return result;
+  }
+
+  /** Saves a login that BMW has just confirmed for this person. */
+  signIn(key: string, clientId: string, tokens: Tokens): Promise<void> {
+    return this.#queue(async () => {
+      const slot = "login:" + await keyId(key);
+      await this.#makeRoom();
+      await this.#save(key, slot, { clientId, tokens, cars: [], carsAt: 0, readings: {} });
+    });
+  }
+
   call(key: string, action: Action): Promise<Answer> {
-    const answer = this.#last.then(() => this.#answer(key, action));
-    this.#last = answer.catch(() => {});
-    return answer;
+    return this.#queue(() => this.#answer(key, action));
+  }
+
+  async #save(key: string, slot: string, value: Login): Promise<void> {
+    await this.ctx.storage.put<Stored>(slot, { sealed: await seal(key, this.ctx.id + "/" + slot, value), usedAt: Date.now() });
+    if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + day);
   }
 
   async #answer(key: string, action: Action): Promise<Answer> {
@@ -60,7 +77,7 @@ export class Account extends DurableObject<Env> {
     } catch (error) {
       if (!(error instanceof Failure)) throw error;
       if (error.kind === "ended") await this.ctx.storage.delete(slot);
-      return { text: error.message, failed: true };
+      return { text: error.message, failed: true, ended: error.kind === "ended" };
     }
   }
 
@@ -68,51 +85,23 @@ export class Account extends DurableObject<Env> {
     if (action.do === "disconnect") {
       const saved = await this.ctx.storage.list({ prefix: "login:" });
       if (saved.size) await this.ctx.storage.delete([...saved.keys()]);
-      return "All your saved BMW logins and car data on this server are deleted, for every app you connected. You can also remove the access in the My BMW portal.";
+      return "All your saved BMW logins and car data on this server are deleted, and all your apps are signed out. You can also remove the access in the My BMW portal.";
     }
-    const place = this.ctx.id + "/" + slot;
     const stored = await this.ctx.storage.get<Stored>(slot);
-    const login = stored && await open<Login>(key, place, stored.sealed);
-    const save = async (value: Login) => {
-      await this.ctx.storage.put<Stored>(slot, { sealed: await seal(key, place, value), usedAt: Date.now() });
-      if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + day);
-    };
+    if (!stored) throw new Failure("Your BMW account is no longer connected. Connect this server again in your app.", "ended");
+    const login = await open<Login>(key, this.ctx.id + "/" + slot, stored.sealed);
+    const save: Save = value => this.#save(key, slot, value);
+    if (stored.usedAt < Date.now() - day) await save(login);
 
-    if (action.do === "connect") {
-      if (login?.tokens) return "A BMW account is already connected. Disconnect it first to connect another one.";
-      const pending = await startLogin(this.env, action.clientId);
-      await this.#makeRoom(slot);
-      await save({ clientId: action.clientId, pending, cars: [], carsAt: 0, readings: {} });
-      return `Open ${pending.url} and enter the code ${pending.code}. Sign in with your own BMW account. Then ask for the connection status.`;
-    }
-    if (login?.pending) {
-      const waiting = `BMW is waiting for you. Open ${login.pending.url} and enter the code ${login.pending.code}.`;
-      if (Date.now() >= login.pending.expires) throw new Failure("The BMW code has expired. Connect again.", "ended");
-      if (Date.now() < login.pending.nextPoll) return waiting;
-      const tokens = await finishLogin(this.env, login.clientId, login.pending);
-      if (tokens) {
-        login.tokens = tokens;
-        delete login.pending;
-      }
-      await save(login);
-      if (!tokens) return waiting;
-    }
-    if (!login?.tokens) {
-      if (action.do === "status") return "You are signed in. No BMW account is connected in this app yet.";
-      throw new Failure("No BMW account is connected in this app yet. Connect it first.");
-    }
-    const connected = login as Connected;
-    if (stored && stored.usedAt < Date.now() - day) await save(connected);
-
-    await this.#updateCars(connected, save);
+    await this.#updateCars(login, save);
     if (action.do === "status") {
-      const cars = connected.cars.map((vin, i) => `${i + 1} (ends in ${vin.slice(-4)})`).join(", ");
+      const cars = login.cars.map((vin, i) => `${i + 1} (ends in ${vin.slice(-4)})`).join(", ");
       return `Your BMW account is connected. Cars: ${cars || "none where you are the main user"}. BMW requests left today: ${dailyRequests - await this.#used()}.`;
     }
-    return this.#read(connected, save, action.section, action.car);
+    return this.#read(login, save, action.section, action.car);
   }
 
-  async #read(login: Connected, save: (value: Login) => Promise<void>, section: Section, car: number): Promise<string> {
+  async #read(login: Login, save: Save, section: Section, car: number): Promise<string> {
     const vin = login.cars[car - 1];
     if (!vin) throw new Failure(login.cars.length ? `Choose a car from 1 to ${login.cars.length}.` : "BMW lists no car where you are the main user.");
     const slot = vin + "/" + section, saved = login.readings[slot];
@@ -135,7 +124,7 @@ export class Account extends DurableObject<Env> {
     }
   }
 
-  async #telemetry(login: Connected, save: (value: Login) => Promise<void>, vin: string): Promise<unknown> {
+  async #telemetry(login: Login, save: Save, vin: string): Promise<unknown> {
     if (!login.container) {
       const existing = list(await this.#request(login, save, "containers"), "containers")
         .find(x => x.name === containerName && (x.state ?? "ACTIVE") === "ACTIVE");
@@ -159,7 +148,7 @@ export class Account extends DurableObject<Env> {
   }
 
   /** Checks once a day which cars belong to this person, so a sold car disappears with its saved data. */
-  async #updateCars(login: Connected, save: (value: Login) => Promise<void>): Promise<void> {
+  async #updateCars(login: Login, save: Save): Promise<void> {
     if (login.carsAt > Date.now() - day) return;
     try {
       const mappings = list(await this.#request(login, save, "vehicles/mappings"), "mappings");
@@ -173,7 +162,7 @@ export class Account extends DurableObject<Env> {
     await save(login);
   }
 
-  async #request(login: Connected, save: (value: Login) => Promise<void>, path: string, create?: unknown): Promise<unknown> {
+  async #request(login: Login, save: Save, path: string, create?: unknown): Promise<unknown> {
     const refresh = async () => {
       login.tokens = await renew(this.env, login.clientId, login.tokens.refresh);
       await save(login); // BMW has already cancelled the previous refresh token.
@@ -206,8 +195,8 @@ export class Account extends DurableObject<Env> {
     await this.ctx.storage.put("quota", { day: today(), used: used + 1 });
   }
 
-  async #makeRoom(slot: string): Promise<void> {
-    const others = [...await this.ctx.storage.list<Stored>({ prefix: "login:" })].filter(([name]) => name !== slot).sort((a, b) => b[1].usedAt - a[1].usedAt);
+  async #makeRoom(): Promise<void> {
+    const others = [...await this.ctx.storage.list<Stored>({ prefix: "login:" })].sort((a, b) => b[1].usedAt - a[1].usedAt);
     for (const [name] of others.slice(maxLogins - 1)) await this.ctx.storage.delete(name);
   }
 

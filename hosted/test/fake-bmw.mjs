@@ -1,38 +1,44 @@
-// Two or more synthetic BMW accounts. Each client ID belongs to one account.
+// Synthetic BMW accounts, named by their account ID (gcid). Anyone may type any known client ID, as at BMW.
 import { createHash } from "node:crypto";
 
-export function fakeBmw(people) {
+export function fakeBmw(people, clients) {
   const devices = new Map(), access = new Map(), refresh = new Map(), containers = new Map();
-  const log = { requests: 0, renewals: 0, status: 0 };
+  const log = { logins: 0, requests: 0, renewals: 0, status: 0 };
   let next = 0;
-  const issue = id => {
-    for (const map of [access, refresh]) for (const [token, owner] of map) if (owner === id && map === access) map.delete(token);
-    const pair = { access_token: `bmw-access-${id}-${++next}`, refresh_token: `bmw-refresh-${id}-${next}`, expires_in: 3600 };
+  const issue = (id, client) => {
+    const pair = { access_token: `bmw-access-${id}-${++next}`, refresh_token: `bmw-refresh-${id}-${next}`, expires_in: 3600, gcid: id };
     access.set(pair.access_token, id);
-    refresh.set(pair.refresh_token, id);
+    refresh.set(pair.refresh_token, { id, client });
     return pair;
   };
   /** Takes and returns plain values, so it works behind a server and in place of fetch. */
   function answer(method, target, headers, body) {
     const url = new URL(target, "http://bmw");
     if (url.pathname.startsWith("/gcdm/oauth/")) {
-      const form = new URLSearchParams(body), id = form.get("client_id"), person = people[id];
-      if (!person) return [400, { error: "invalid_client" }];
+      const form = new URLSearchParams(body), client = form.get("client_id");
+      log.logins++;
+      if (!clients.includes(client)) return [400, { error: "invalid_client" }];
       if (url.pathname.endsWith("/device/code")) {
         const device = "device-" + ++next;
-        devices.set(device, { id, challenge: form.get("code_challenge") });
+        devices.set(device, { code: "ABCD-" + next, client, challenge: form.get("code_challenge") });
         return [200, { device_code: device, user_code: "ABCD-" + next, verification_uri: "https://customer.bmwgroup.com/oneid/link", expires_in: 300, interval: 5 }];
       }
       if (form.get("grant_type") === "refresh_token") {
         const token = form.get("refresh_token");
-        if (refresh.get(token) !== id) return [400, { error: "invalid_grant" }];
+        const saved = refresh.get(token);
+        if (saved?.client !== client) return [400, { error: "invalid_grant" }];
         refresh.delete(token);
         log.renewals++;
-        return [200, issue(id)];
+        return [200, issue(saved.id, client)];
       }
       const device = devices.get(form.get("device_code"));
-      if (device?.id !== id || createHash("sha256").update(form.get("code_verifier")).digest("base64url") !== device.challenge) return [400, { error: "access_denied" }];
-      return person.approved ? [200, issue(id)] : [400, { error: "authorization_pending" }];
+      if (device?.client !== client || createHash("sha256").update(form.get("code_verifier")).digest("base64url") !== device.challenge) return [400, { error: "access_denied" }];
+      if (device.declined) return [400, { error: "access_denied" }];
+      if (!device.id) return [400, { error: "authorization_pending" }];
+      devices.delete(form.get("device_code"));
+      const pair = issue(device.id, client);
+      if (people[device.id].nameless) delete pair.gcid;
+      return [200, pair];
     }
     log.requests++;
     if (log.status) return [log.status, {}];
@@ -53,5 +59,9 @@ export function fakeBmw(people) {
       "vehicle.cabin.infotainment.navigation.currentLocation.latitude": { value: "secret-place" } } }];
     return [200, { vin, model: person.model }];
   }
-  return { answer, log, revoke: () => { access.clear(); refresh.clear(); }, expireAccess: () => access.clear() };
+  const device = code => [...devices.values()].find(x => x.code === code);
+  return { answer, log, issue,
+    /** What a person does on the BMW page. */
+    approve: (code, id) => { device(code).id = id; }, decline: code => { device(code).declined = true; },
+    revoke: () => { access.clear(); refresh.clear(); }, expireAccess: () => access.clear() };
 }

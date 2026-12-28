@@ -22,6 +22,7 @@ const build = (env: Env) => new OAuthProvider<Env>({
   resourceMetadata: { resource: env.PUBLIC_ORIGIN + "/mcp", authorization_servers: [env.PUBLIC_ORIGIN] },
   accessTokenTTL: 3600,
   refreshTokenTTL: 30 * 24 * 3600,
+  refreshTokenIdleTTL: 30 * 24 * 3600,
   clientRegistrationCallback: ({ clientMetadata }) => {
     const redirects = clientMetadata.redirect_uris;
     if (!Array.isArray(redirects) || !redirects.length || !redirects.every(x => typeof x === "string" && isKnownRedirect(x)))

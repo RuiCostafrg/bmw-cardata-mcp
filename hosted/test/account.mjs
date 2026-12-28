@@ -7,6 +7,7 @@ import { fakeBmw } from "./fake-bmw.mjs";
 registerHooks({ resolve: (name, context, next) => name === "cloudflare:workers"
   ? { url: "data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env } }", shortCircuit: true } : next(name, context) });
 const { Account } = await import("../src/account.ts");
+const { findInvite, isInvited } = await import("../src/env.ts");
 
 let now = Date.parse("2026-12-28T09:00:00Z"), checks = 0;
 Date.now = () => now;
@@ -14,11 +15,11 @@ const RealDate = Date;
 globalThis.Date = class extends RealDate { constructor(...args) { super(...(args.length ? args : [now])); } };
 const minute = 60_000, day = 1440 * minute;
 const ok = name => console.log(` ok ${++checks} ${name}`);
-const client = "11111111-1111-4111-8111-111111111111";
+const client = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", person = "11111111-1111-4111-8111-111111111111";
 
 function setup() {
-  const people = { [client]: { cars: ["WBA00000000000001"], distance: "111", model: "one", approved: true } };
-  const bmw = fakeBmw(people), data = new Map();
+  const people = { [person]: { cars: ["WBA00000000000001"], distance: "111", model: "one" } };
+  const bmw = fakeBmw(people, [client]), data = new Map();
   let alarm = null;
   globalThis.fetch = async (url, init) => {
     const [status, body] = bmw.answer(init.method, new URL(url).pathname + new URL(url).search,
@@ -33,10 +34,9 @@ function setup() {
   };
   const account = new Account({ id: "object", storage }, { TEST_BMW_ORIGIN: "http://127.0.0.1:1" });
   const key = randomBytes(32).toString("hex");
-  const connect = async (k = key) => {
-    await account.call(k, { do: "connect", clientId: client });
-    now += 6000;
-    assert.match((await account.call(k, { do: "status" })).text, /is connected/);
+  const connect = (k = key) => {
+    const { access_token, refresh_token } = bmw.issue(person, client);
+    return account.signIn(k, client, { access: access_token, refresh: refresh_token, expires: now + 58 * minute });
   };
   const read = async (section = "telemetry", k = key, car = 1) => {
     const answer = await account.call(k, { do: "read", section, car });
@@ -46,17 +46,13 @@ function setup() {
 }
 
 {
-  const { people, bmw, account, key, read } = setup();
-  people[client].approved = false;
-  assert.equal((await read()).failed, true);
-  assert.match((await account.call(key, { do: "connect", clientId: "22222222-2222-4222-8222-222222222222" })).text, /did not accept/);
-  assert.match((await account.call(key, { do: "connect", clientId: client })).text, /customer\.bmwgroup\.com.*ABCD/);
-  now += 6000;
-  assert.match((await account.call(key, { do: "status" })).text, /waiting for you/);
-  now += 301_000;
-  assert.match((await account.call(key, { do: "status" })).text, /expired/);
-  assert.equal(bmw.log.requests, 0);
-  ok("nothing is read before the person has approved at BMW");
+  const code = "abcde-fghjk-mnpqr-stuvw", env = { INVITES: `anna:${code}, short:abc, ben:zzzzz-zzzzz-zzzzz-zzzzz` };
+  const invite = await findInvite(env, " ABCDE fghjk-MNPQR stuvw ");
+  assert.equal(await isInvited(env, invite), true);
+  for (const typed of ["", "abc", "short", "anna", env.INVITES, code + "x"]) assert.equal(await findInvite(env, typed), undefined, typed);
+  for (const list of [undefined, "", ",", "anna:", "anna:abc", "ben:zzzzz-zzzzz-zzzzz-zzzzz"]) assert.equal(await isInvited({ INVITES: list }, invite), false, list);
+  assert.equal(await isInvited({ INVITES: "" }, undefined), false);
+  ok("only listed codes work, short ones never do and an empty list invites nobody");
 }
 {
   const { bmw, connect, read } = setup();
@@ -84,8 +80,7 @@ function setup() {
   assert.ok(old.ageMinutes > 60);
   assert.equal((await read("tyres")).failed, true);
   await account.call(key, { do: "disconnect" });
-  await account.call(key, { do: "connect", clientId: client });
-  now += 6000;
+  await connect();
   assert.match((await account.call(key, { do: "status" })).text, /used up/);
   now = Math.ceil(now / day) * day;
   assert.match((await account.call(key, { do: "status" })).text, /left today: 49/);
@@ -109,19 +104,21 @@ function setup() {
   bmw.revoke();
   now += 61 * minute;
   assert.match((await read()).text, /ended this connection/);
-  assert.match((await read()).text, /No BMW account/);
+  const after = await read();
+  assert.match(after.text, /no longer connected/);
+  assert.equal(after.ended, true);
   ok("parallel reads renew once, an outage shows the old reading and a revoked login is deleted with it");
 }
 {
   const { people, connect, read } = setup();
   await connect();
   await read();
-  people[client].cars = ["WBA00000000000009"];
+  people[person].cars = ["WBA00000000000009"];
   assert.equal((await read("telemetry", undefined, 2)).failed, true);
   now += day;
   const other = await read();
   assert.equal(other.ageMinutes, 0);
-  people[client].cars = [];
+  people[person].cars = [];
   now += day;
   assert.match((await read()).text, /no car/);
   ok("a car that no longer belongs to the person disappears");

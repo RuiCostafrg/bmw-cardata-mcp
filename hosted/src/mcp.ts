@@ -1,7 +1,7 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { Action } from "./account.ts";
-import { type Env, isAllowed, type Props } from "./env.ts";
+import { type Env, isInvited, type Props } from "./env.ts";
 
 type Run = (action: Action) => Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }>;
 
@@ -11,18 +11,12 @@ function build(run: Run): McpServer {
   const car = z.object({ car: z.number().int().min(1).default(1).describe("Number of the car from connection_status") });
   server.registerTool("connection_status", {
     title: "Connection status",
-    description: "Shows whether the user's own BMW account is connected and lists their cars. Call it after the user has entered the BMW code.",
+    description: "Lists the cars of the user's own BMW account and the BMW requests left today.",
     annotations: reads,
   }, () => run({ do: "status" }));
-  server.registerTool("connect_bmw", {
-    title: "Connect BMW",
-    description: "Starts the connection to the user's own BMW account and returns a BMW address and a code for the user. Needs the CarData client ID that the user created in the My BMW portal. Never ask for a BMW password.",
-    inputSchema: z.object({ client_id: z.guid().describe("CarData client ID from the My BMW portal") }),
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-  }, ({ client_id }) => run({ do: "connect", clientId: client_id }));
   server.registerTool("disconnect_bmw", {
     title: "Disconnect BMW",
-    description: "Deletes the user's saved BMW logins and car data from this server, for all their apps.",
+    description: "Deletes the user's saved BMW logins and car data from this server and signs out all their apps.",
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   }, () => run({ do: "disconnect" }));
   server.registerTool("car_details", {
@@ -42,19 +36,34 @@ function build(run: Run): McpServer {
 /** Runs only after the OAuth library has accepted the token for this server. */
 export const mcp = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const { props, auth } = ctx as unknown as { props?: Props; auth?: { scope?: string[] } };
-    // Checked on every request, so removing an account takes effect at once and not when its token expires.
-    if (!props?.dataKey || !isAllowed(env, props.githubId) || !auth?.scope?.includes("cardata:read"))
+    const { props, auth } = ctx as unknown as { props?: Props; auth?: { scope?: string[]; token: string } };
+    // Checked on every request, so removing an invite takes effect at once and not when the token expires.
+    if (!props?.person || !props.dataKey || !auth?.scope?.includes("cardata:read") || !await isInvited(env, props.invite))
       return Response.json({ error: "access_denied" }, { status: 403, headers: { "Cache-Control": "no-store" } });
     // Browsers send Origin. Apps connect from their servers or from native code and do not need it.
     const origin = request.headers.get("Origin");
     if (origin && origin !== env.PUBLIC_ORIGIN) return new Response(null, { status: 403 });
     // The person comes only from the checked token. No tool can name another one.
-    const { githubId, dataKey } = props;
+    const { person, dataKey } = props, oauth = env.OAUTH_PROVIDER;
     const run: Run = async action => {
-      const { text, failed } = await env.ACCOUNT.getByName(githubId).call(dataKey, action);
+      const { text, failed, ended } = await env.ACCOUNT.getByName(person).call(dataKey, action);
+      // Ending the access makes the app ask the person to sign in again.
+      if (action.do === "disconnect") await revokeAll(oauth, person);
+      else if (ended) {
+        const token = await oauth.unwrapToken(auth.token);
+        if (token) await oauth.revokeGrant(token.grantId, person);
+      }
       return { content: [{ type: "text", text }], ...(failed && { isError: true }) };
     };
     return createMcpHandler(() => build(run)).fetch(request);
   },
 };
+
+async function revokeAll(oauth: Env["OAUTH_PROVIDER"], person: string): Promise<void> {
+  let cursor: string | undefined;
+  do {
+    const page = await oauth.listUserGrants(person, cursor ? { cursor } : {});
+    await Promise.all(page.items.map(grant => oauth.revokeGrant(grant.id, person)));
+    cursor = page.cursor;
+  } while (cursor);
+}

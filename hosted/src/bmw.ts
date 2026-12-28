@@ -1,5 +1,4 @@
-import type { Env } from "./env.ts";
-import { challenge } from "./github.ts";
+import { type Env, sha256 } from "./env.ts";
 
 /** An error whose message may be shown to the user. */
 export class Failure extends Error {
@@ -12,6 +11,11 @@ export class Failure extends Error {
 
 export interface Tokens { access: string; refresh: string; expires: number }
 export interface Pending { deviceCode: string; verifier: string; url: string; code: string; interval: number; nextPoll: number; expires: number }
+
+async function challenge(verifier: string): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return btoa(String.fromCharCode(...new Uint8Array(hash))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
 
 function origins(env: Env): { login: string; api: string } {
   const test = env.TEST_BMW_ORIGIN;
@@ -65,8 +69,8 @@ export async function startLogin(env: Env, clientId: string): Promise<Pending> {
     nextPoll: Date.now() + interval * 1000, expires: Date.now() + Number(body.expires_in) * 1000 };
 }
 
-/** Returns nothing while the person has not finished at BMW. */
-export async function finishLogin(env: Env, clientId: string, pending: Pending): Promise<Tokens | undefined> {
+/** Returns nothing while the person has not finished at BMW. The account ID comes from BMW itself. */
+export async function finishLogin(env: Env, clientId: string, pending: Pending): Promise<{ person: string; tokens: Tokens } | undefined> {
   const body = await form(env, "token", {
     client_id: clientId, grant_type: "urn:ietf:params:oauth:grant-type:device_code",
     device_code: pending.deviceCode, code_verifier: pending.verifier,
@@ -76,13 +80,16 @@ export async function finishLogin(env: Env, clientId: string, pending: Pending):
     pending.nextPoll = Date.now() + pending.interval * 1000;
     return undefined;
   }
-  if (body.error) throw new Failure("The BMW sign-in was declined or has expired. Connect again.", "ended");
-  return tokens(body);
+  if (body.error) throw new Failure("The BMW sign-in was declined or has expired. Start again from your app.", "ended");
+  const account = String(body.gcid ?? "").toLowerCase();
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(account) || /^[0-]+$/.test(account))
+    throw new Failure("BMW did not say which account this is, so the server cannot connect it safely.");
+  return { person: await sha256("bmw:" + account), tokens: tokens(body) };
 }
 
 export async function renew(env: Env, clientId: string, refresh: string): Promise<Tokens> {
   const body = await form(env, "token", { client_id: clientId, grant_type: "refresh_token", refresh_token: refresh });
-  if (body.error === "invalid_grant") throw new Failure("BMW has ended this connection. Connect your BMW account again.", "ended");
+  if (body.error === "invalid_grant") throw new Failure("BMW has ended this connection. Connect this server again in your app.", "ended");
   if (body.error) throw new Failure("BMW did not renew the connection. Try again later.", "unavailable");
   return tokens(body, refresh);
 }

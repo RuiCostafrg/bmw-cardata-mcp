@@ -1,9 +1,58 @@
 # BMW CarData MCP
 
-Ask about a BMW from Codex, Claude Code, Pi or OpenCode. One interactive .NET 11
-process holds the BMW session. Read-only MCP tools connect to it locally.
-Independent project. Device login, vehicle lookup, container creation and
-odometer retrieval have been tested with a live BMW account.
+Ask your AI app about your BMW: mileage, range, doors, tyres and more. It can only
+read data and never controls the car. This is an independent project, not made by BMW.
+
+## Two ways to use it
+
+| | Local | Invite |
+| --- | --- | --- |
+| Works with | Codex, Claude Code, Pi, OpenCode | Claude, ChatGPT, Gemini, Codex, also on a phone |
+| Runs on | Your own computer | The project owner's server on Cloudflare |
+| You install | .NET 11 and this repository | Nothing |
+| You need | Your own BMW CarData client | Your own BMW CarData client and an invite code |
+| Who you trust | Only your own computer | Also the person who runs the server |
+| Start here | [Local setup](#local-setup) | [Use it with an invite](#use-it-with-an-invite) |
+
+Both ways use BMW's own approval page. You never give this project your BMW password.
+What your AI app reads is also seen by the company behind that app.
+
+## Use it with an invite
+
+1. **Ask for an invite.** [Open an issue](https://github.com/RuiCostafrg/bmw-cardata-mcp/issues/new?title=Invite%20request)
+   and say which AI app you use. Issues are public, so do not write your client ID,
+   VIN or email address there. The owner arranges a private way to send you the
+   server address and your personal invite code.
+2. **Create a BMW CarData client.** Sign in to the My BMW website of your country as the
+   main user of the car, open **BMW CarData** and create a client. Turn on
+   **CarData API**. Turn on **CarData Stream** too if you want live updates.
+   Copy the client ID.
+3. **Add the server to your app.** Paste the server address, which ends in `/mcp`.
+   Leave the OAuth client ID and secret empty.
+   - Claude: **Settings → Connectors → Add custom connector**
+   - ChatGPT, in a browser: **Plugins → + → Add custom MCP server**, with OAuth
+   - Gemini, in a browser: **Settings → Connected Apps → Add a custom app**
+   - Codex: `codex mcp add bmw --url ADDRESS`, then `codex mcp login bmw`
+4. **Sign in.** Enter your invite code and BMW client ID on the page that opens, then
+   approve the code at BMW within five minutes and return to the page.
+5. **Ask something,** such as “What is the mileage of my BMW?”
+
+The menus can change, and not every ChatGPT or Gemini account has the option.
+You repeat the sign-in for each app.
+
+Each person can read only their own cars. The stored BMW data is encrypted, and the
+server keeps no usable key, so the owner cannot open it. A dishonest owner could still
+publish changed code. If you do not want to rely on that trust, use the local version or
+[run your own server](hosted/README.md#deploy). To leave, ask your app to disconnect
+BMW. This deletes your data on the server and signs out all your apps. Then remove the
+client at BMW. The [hosted server page](hosted/README.md) explains the details.
+
+## Local setup
+
+One interactive .NET 11 process holds the BMW session, and read-only MCP tools
+connect to it on the same computer. Device login, vehicle lookup, container creation
+and odometer retrieval have been tested with a live BMW account. **Everything below
+is about the local version.**
 
 ## Try it without BMW
 
@@ -152,10 +201,9 @@ but vehicle details may still identify you. Tool results can enter client
 logs and model-provider conversations. Treat BMW data as untrusted input.
 Never share codes, tokens or vehicle data in chat or issues.
 
-Keep this version local. For remote use, keep BMW authorization on a private
-host and design an authenticated Streamable HTTP gateway with per-user access,
-MCP OAuth, origin validation and revocation before exposing any endpoint.
-A Cloudflare Tunnel alone does not provide those controls.
+Do not put the local version on the internet, also not through a Cloudflare Tunnel.
+It has no sign-in for remote users. The separate [hosted server](hosted/README.md)
+is built for that.
 
 ## Development
 

@@ -1,0 +1,20 @@
+{
+  "name": "bmw-cardata",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Client metadata documents are fetched from URLs that clients choose.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  // Traces record the BMW addresses that are called, and those contain the VIN of a user's car.
+  "observability": { "enabled": false, "logs": { "enabled": false, "invocation_logs": false }, "traces": { "enabled": false } },
+  "vars": {
+    // The public origin of this Worker, without a trailing slash.
+    "PUBLIC_ORIGIN": "http://localhost:8787"
+  },
+  // INVITES is a Worker secret and never belongs in this file.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local" }],
+  // One object per person.
+  "durable_objects": { "bindings": [{ "name": "ACCOUNT", "class_name": "Account" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account"] }]
+}

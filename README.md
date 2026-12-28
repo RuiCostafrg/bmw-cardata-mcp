@@ -1,9 +1,110 @@
 # BMW CarData MCP
 
-Ask about a BMW from Codex, Claude Code, Pi or OpenCode. One interactive .NET 11
-process holds the BMW session. Read-only MCP tools connect to it locally.
-Independent project. Device login, vehicle lookup, container creation and
-odometer retrieval have been tested with a live BMW account.
+Ask your AI app about your BMW: mileage, range, doors, tyres and more. It can only
+read data and never controls the car. This is an independent project, not made by BMW.
+
+## Two ways to use it
+
+| | Local | Invite |
+| --- | --- | --- |
+| Works with | Codex, Claude Code, Pi, OpenCode | Claude, ChatGPT and Gemini, also on a phone, plus Codex and Claude Code |
+| Runs on | Your own computer | The project owner's server on Cloudflare |
+| You install | .NET 11 and this repository | Nothing |
+| You need | Your own BMW CarData client | Your own BMW CarData client and an invite code |
+| Who you trust | Only your own computer | Also the person who runs the server |
+| Start here | [Local setup](#local-setup) | [Use it with an invite](#use-it-with-an-invite) |
+
+Both ways use BMW's own approval page. You never give this project your BMW password.
+What your AI app reads is also seen by the company behind that app.
+
+## Use it with an invite
+
+1. **Ask for an invite.** [Open an issue](https://github.com/RuiCostafrg/bmw-cardata-mcp/issues/new?title=Invite%20request)
+   and say which AI app you use. Issues are public, so do not write your client ID,
+   VIN or email address there. The owner arranges a private way to send you the
+   server address and your personal invite code.
+2. **Create a BMW CarData client.** Sign in to the My BMW website of your country as the
+   main user of the car, open **BMW CarData** and create a client. Turn on
+   **CarData API**. Turn on **CarData Stream** too if you want live updates.
+   Copy the client ID.
+3. **Add the server to your app.** Follow the steps for [Claude](#claude),
+   [ChatGPT](#chatgpt), [Gemini](#gemini), [Codex](#codex) or [Claude Code](#claude-code).
+4. **Sign in.** Your app opens a page of this server. Enter your invite code and BMW
+   client ID there, approve the code at BMW within five minutes, then return to the
+   page and continue.
+5. **Ask something,** such as “What is the mileage of my BMW?”
+
+You repeat steps 3 and 4 for each app. In the steps below, `ADDRESS` is the server
+address you received with your invite. It ends in `/mcp`. If an app asks for an
+**OAuth client ID or secret, leave both empty.** Your BMW client ID does not go there.
+
+### Claude
+
+1. Open [claude.ai](https://claude.ai) in a browser and go to **Settings → Connectors**.
+2. Choose **Add custom connector**. Enter the name `My BMW` and `ADDRESS`.
+3. Choose **Add**, then **Connect**, and sign in.
+
+The connector then also works in the Claude phone app with the same account.
+
+### ChatGPT
+
+1. Open [chatgpt.com/plugins](https://chatgpt.com/plugins) in a browser, not in the app.
+2. Choose **+**, then **Add custom MCP server**.
+3. Enter the name `My BMW` and `ADDRESS`, and choose **OAuth**.
+4. Accept the warning, choose **Create as a plugin**, connect it and sign in.
+
+If the option is missing, your ChatGPT plan or workspace may not allow it.
+
+### Gemini
+
+1. Open [gemini.google.com](https://gemini.google.com) in a browser, not in the app. Use
+   a personal Google account with **History** turned on.
+2. Go to **Settings → Connected Apps → Add a custom app**.
+3. Enter `ADDRESS`, choose **Next** and sign in.
+4. If the Connect window appears again with an empty checkbox, tick it and connect again.
+5. In a chat, type `@`, choose the BMW app and ask your question. This also works in the
+   Gemini phone app.
+
+[Google lists custom apps](https://support.google.com/gemini/answer/17209137) for adults
+in the US with Gemini in English. Some accounts elsewhere have the option too.
+
+### Codex
+
+```sh
+codex mcp add bmw --url ADDRESS
+codex mcp login bmw
+```
+
+Open the link that appears in a browser on the same computer and sign in. Start a new
+Codex session afterwards.
+
+### Claude Code
+
+```sh
+claude mcp add --transport http --scope user bmw ADDRESS
+```
+
+Start Claude Code, enter `/mcp`, choose **bmw** and authenticate. Use a browser on the
+same computer.
+
+App menus can change. If a step looks different, search the settings for “MCP” or
+“connector”.
+
+### Your data and leaving
+
+Each person can read only their own cars. The stored BMW data is encrypted, and the
+server keeps no usable key, so the owner cannot open it. A dishonest owner could still
+publish changed code. If you do not want to rely on that trust, use the local version or
+[run your own server](hosted/README.md#deploy). To leave, ask your app to disconnect
+BMW. This deletes your data on the server and signs out all your apps. Then remove the
+client at BMW. The [hosted server page](hosted/README.md) explains the details.
+
+## Local setup
+
+One interactive .NET 11 process holds the BMW session, and read-only MCP tools
+connect to it on the same computer. Device login, vehicle lookup, container creation
+and odometer retrieval have been tested with a live BMW account. **Everything below
+is about the local version.**
 
 ## Try it without BMW
 
@@ -152,10 +253,9 @@ but vehicle details may still identify you. Tool results can enter client
 logs and model-provider conversations. Treat BMW data as untrusted input.
 Never share codes, tokens or vehicle data in chat or issues.
 
-Keep this version local. For remote use, keep BMW authorization on a private
-host and design an authenticated Streamable HTTP gateway with per-user access,
-MCP OAuth, origin validation and revocation before exposing any endpoint.
-A Cloudflare Tunnel alone does not provide those controls.
+Do not put the local version on the internet, also not through a Cloudflare Tunnel.
+It has no sign-in for remote users. The separate [hosted server](hosted/README.md)
+is built for that.
 
 ## Development
 

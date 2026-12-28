@@ -18,6 +18,20 @@ static class Streaming
         new MqttClientSubscribeOptionsBuilder()
             .WithTopicFilter(topic, MqttQualityOfServiceLevel.AtMostOnce).Build();
 
+    internal static void ConfirmSubscription(MqttClientSubscribeResultCode code)
+    {
+        if (code != MqttClientSubscribeResultCode.GrantedQoS0)
+            throw new Failure("Subscription rejected.");
+        Console.Error.WriteLine("BMW MQTT subscription granted.");
+    }
+
+    internal static void ReportRetry(bool disconnected, int delay)
+    {
+        var status = disconnected ? "disconnected" : "unavailable";
+        Console.Error.WriteLine($"BMW MQTT stream {status}. Retrying in {delay}s with REST fallback.");
+        if (!disconnected) Console.Error.WriteLine("Check streaming subscription and login scope.");
+    }
+
     public static async Task Run(Bmw bmw, string vin, StreamReadings readings, CancellationToken shutdown)
     {
         using var lifetimeStop = CancellationTokenSource.CreateLinkedTokenSource(shutdown, bmw.Revoked);
@@ -26,6 +40,7 @@ static class Streaming
         int delay = 5;
         while (!ct.IsCancellationRequested)
         {
+            bool subscribed = false;
             try
             {
                 var (user, password, lifetime) = await bmw.StreamCredentials(ct);
@@ -45,8 +60,8 @@ static class Streaming
                 };
                 await client.ConnectAsync(Options(user, password), renewal.Token);
                 var result = await client.SubscribeAsync(Subscription(topic), renewal.Token);
-                if (result.Items.Single().ResultCode != MqttClientSubscribeResultCode.GrantedQoS0)
-                    throw new Failure("Subscription rejected.");
+                ConfirmSubscription(result.Items.Single().ResultCode);
+                subscribed = true;
                 var started = Environment.TickCount64;
                 try { await disconnected.Task.WaitAsync(renewal.Token); }
                 catch (OperationCanceledException) when (renewal.IsCancellationRequested)
@@ -60,7 +75,8 @@ static class Streaming
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception) { /* MQTT errors may contain account or vehicle identifiers. */ }
             try { bmw.CheckAuthorization(); } catch (Failure) { return; }
-            Console.Error.WriteLine("BMW stream unavailable. Retrying with REST fallback. Check streaming subscription and login scope.");
+            if (ct.IsCancellationRequested) return;
+            ReportRetry(subscribed, delay);
             await Task.Delay(TimeSpan.FromSeconds(delay), ct);
             delay = Math.Min(delay * 2, 300);
         }

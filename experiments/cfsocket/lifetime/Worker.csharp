@@ -1,0 +1,116 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using SharpFlare;
+using SharpFlare.Bindings;
+
+[Worker]
+public sealed class Worker : WorkerEntrypoint
+{
+    public override async Task<CfResponse> FetchAsync(CfRequest request, CfEnv env, CfExecutionContext ctx)
+    {
+        if (request.Path is not ("/a" or "/b")) return CfResponse.Empty(404);
+        using var objects = env.GetDurableObject("PROBE");
+        using var stub = objects.GetByName(request.Path);
+        return await stub.FetchAsync(request);
+    }
+}
+
+[DurableObject("SessionProbe")]
+public sealed class SessionProbe : DurableObjectBase
+{
+    // Changes when the runtime evicts the object and creates a new one.
+    private readonly string _instance = Guid.NewGuid().ToString("N")[..8];
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private CfSocket? _socket;
+    private Stream? _stream;
+    private int _opens;
+
+    public override async Task<CfResponse> FetchAsync(CfRequest request)
+    {
+        var id = (byte)request.Path[1];
+        // One session per object. Without the gate two first requests would both CONNECT.
+        await _gate.WaitAsync();
+        try
+        {
+            var reused = _socket is not null;
+            if (!reused) await OpenAsync(id);
+            List<byte> readings;
+            try
+            {
+                readings = await ExchangeAsync(id);
+            }
+            catch (IOException) when (reused)
+            {
+                // The idle connection died. Reconnect once. Readings sent meanwhile are lost.
+                Drop();
+                await OpenAsync(id);
+                readings = await ExchangeAsync(id);
+            }
+            // Deliberately leaves the socket open when the response is returned.
+            return CfResponse.Text($"{_instance} {_opens} {string.Join(',', readings)}");
+        }
+        catch (Exception error)
+        {
+            Drop();
+            return CfResponse.Text($"{_instance} {_opens} {error.GetBaseException().Message}", 502);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private void Drop()
+    {
+        _stream?.Dispose();
+        _socket?.Dispose();
+        _stream = null;
+        _socket = null;
+    }
+
+    private async Task OpenAsync(byte id)
+    {
+        _opens++;
+        // Fixed MQTT 3.1.1 fixture only. Never accept a destination from the request.
+        _socket = await CfSocket.ConnectAsync("127.0.0.1", 18885,
+            new CfSocketOptions { SecureTransport = CfSocketSecureTransport.Off });
+        _stream = _socket.AsStream();
+        // Clean session, keep-alive 0 so idle gaps do not break the protocol.
+        await _socket.WriteAsync(new byte[] {
+            0x10, 13, 0, 4, 77, 81, 84, 84, 4, 2, 0, 0, 0, 1, id });
+        await Expect(new byte[] { 0x20, 2, 0, 0 });
+        await _socket.WriteAsync(new byte[] { 0x82, 6, 0, 1, 0, 1, id, 0 });
+        await Expect(new byte[] { 0x90, 3, 0, 1, 0 });
+    }
+
+    // Sends PINGREQ and returns every reading that arrives before PINGRESP.
+    private async Task<List<byte>> ExchangeAsync(byte id)
+    {
+        await _socket!.WriteAsync(new byte[] { 0xc0, 0 });
+        var readings = new List<byte>();
+        var header = new byte[2];
+        while (true)
+        {
+            await _stream!.ReadExactlyAsync(header);
+            if (header[0] == 0xd0 && header[1] == 0) return readings;
+            if (header[0] != 0x30 || header[1] != 4)
+                throw new InvalidOperationException("Unexpected MQTT fixture frame");
+            await Expect(new byte[] { 0, 1, id });
+            var payload = new byte[1];
+            await _stream.ReadExactlyAsync(payload);
+            readings.Add(payload[0]);
+        }
+    }
+
+    private async Task Expect(byte[] expected)
+    {
+        var actual = new byte[expected.Length];
+        await _stream!.ReadExactlyAsync(actual);
+        if (!actual.AsSpan().SequenceEqual(expected))
+            throw new InvalidOperationException("Unexpected MQTT fixture frame");
+    }
+}

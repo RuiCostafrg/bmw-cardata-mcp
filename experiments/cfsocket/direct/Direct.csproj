@@ -1,0 +1,10 @@
+<Project Sdk="SharpFlare.Sdk/0.2.1">
+  <PropertyGroup>
+    <SharpFlareWorkerOutputDir>$(MSBuildProjectDirectory)/bin/worker</SharpFlareWorkerOutputDir>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Worker.csharp" />
+  </ItemGroup>
+</Project>

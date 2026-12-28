@@ -9,3 +9,4 @@ TestResults/
 .dev.vars*
 .vercel/
 .wrangler/
+*.local.jsonc

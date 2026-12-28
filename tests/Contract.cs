@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 
+if (args is ["worker-smoke"]) { await WorkerContract.Run(); return; }
 if (args is ["quota-table"]) { QuotaContract.EmitTable(); return; }
 if (args is ["managed"]) { ManagedContract.Run(); return; }
 ManagedContract.Run();

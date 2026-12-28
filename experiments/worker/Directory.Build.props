@@ -1,0 +1,7 @@
+<Project>
+  <!-- The parent SDK globs nested obj/**/*.cs. Keep generated sources in its excluded obj tree. -->
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../../obj/worker/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../../bin/worker/</BaseOutputPath>
+  </PropertyGroup>
+</Project>

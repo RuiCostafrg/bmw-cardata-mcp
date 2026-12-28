@@ -1,0 +1,11 @@
+{
+  "name": "lease-probe-typescript",
+  "main": "typescript.ts",
+  "compatibility_date": "2026-01-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "PROBE", "class_name": "LeaseProbe" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LeaseProbe"] }]
+}

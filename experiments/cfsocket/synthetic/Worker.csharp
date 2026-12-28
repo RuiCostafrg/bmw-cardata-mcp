@@ -1,0 +1,56 @@
+using System;
+using System.Threading.Tasks;
+using SharpFlare;
+using SharpFlare.Bindings;
+
+[Worker]
+public sealed class Worker : WorkerEntrypoint
+{
+    public override async Task<CfResponse> FetchAsync(CfRequest request, CfEnv env, CfExecutionContext ctx)
+    {
+        if (request.Path is not ("/a" or "/b")) return CfResponse.Empty(404);
+        using var objects = env.GetDurableObject("PROBE");
+        using var stub = objects.GetByName(request.Path);
+        return await stub.FetchAsync(request);
+    }
+}
+
+[DurableObject("SocketProbe")]
+public sealed class SocketProbe : DurableObjectBase
+{
+    public override async Task<CfResponse> FetchAsync(CfRequest request)
+    {
+        var id = (byte)request.Path[1];
+        try
+        {
+            // Fixed MQTT 3.1.1 fixture only. Never accept a destination from the request.
+            using var socket = await CfSocket.ConnectAsync("127.0.0.1", 18884,
+                new CfSocketOptions { SecureTransport = CfSocketSecureTransport.Off });
+            await socket.GetInfoAsync();
+            using var stream = socket.AsStream();
+            await socket.WriteAsync(new byte[] {
+                0x10, 13, 0, 4, 77, 81, 84, 84, 4, 2, 0, 0, 0, 1, id });
+            await Expect(stream, new byte[] { 0x20, 2, 0, 0 });
+            await socket.WriteAsync(new byte[] { 0x82, 6, 0, 1, 0, 1, id, 0 });
+            await Expect(stream, new byte[] { 0x90, 3, 0, 1, 0 });
+            await Expect(stream, new byte[] { 0x30, 4, 0, 1, id });
+            var payload = new byte[1];
+            await stream.ReadExactlyAsync(payload);
+            await socket.WriteAsync(new byte[] { 0xe0, 0 });
+            await socket.CloseAsync();
+            return CfResponse.Text(payload[0].ToString());
+        }
+        catch (Exception error)
+        {
+            return CfResponse.Text(error.GetBaseException().Message, 502);
+        }
+    }
+
+    private static async Task Expect(System.IO.Stream stream, byte[] expected)
+    {
+        var actual = new byte[expected.Length];
+        await stream.ReadExactlyAsync(actual);
+        if (!actual.AsSpan().SequenceEqual(expected))
+            throw new InvalidOperationException("Unexpected MQTT fixture frame");
+    }
+}

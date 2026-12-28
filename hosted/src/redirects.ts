@@ -1,6 +1,7 @@
 const google = ["https://antigravity.google/oauth-callback", "https://antigravity.google.com/oauth/callback"];
 // Google also relays sign-ins for other companies' projects here, so only custom Gemini apps are accepted.
-const gemini = /^https:\/\/oauth-redirect\.googleusercontent\.com\/r\/user_bound_custom-mcp-[\w.-]+$/;
+// Gemini registers all six addresses at once.
+const gemini = /^https:\/\/oauth-redirect(-sandbox|-test)?\.googleusercontent\.com\/[ra]\/user_bound_custom-mcp-[\w.-]+$/;
 
 /** Where an app may receive access: the apps we support, or the user's own device. */
 export function isKnownRedirect(value: string): boolean {

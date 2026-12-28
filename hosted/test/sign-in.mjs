@@ -21,7 +21,11 @@ await run(async () => {
   const relay = "https://oauth-redirect.googleusercontent.com/r/";
   for (const known of ["https://antigravity.google/oauth-callback", "https://antigravity.google.com/oauth/callback", relay + "user_bound_custom-mcp-1a2b"])
     assert.equal((await register([known])).status, 201, known);
-  for (const other of [relay + "another-project", relay + "user_bound_custom-mcp-1/../another-project", "https://antigravity.google/other",
+  const six = ["r", "a"].flatMap(path => ["-sandbox", "-test", ""].map(stage => `https://oauth-redirect${stage}.googleusercontent.com/${path}/user_bound_custom-mcp-52a4febd6c6db7273bffcebc`));
+  const gemini = await register(six, { client_name: "Google", response_types: ["code"], grant_types: ["authorization_code", "refresh_token"], token_endpoint_auth_method: "client_secret_post" });
+  assert.equal(gemini.status, 201);
+  assert.ok((await register([...six, relay + "another-project"])).status >= 400);
+  for (const other of [relay + "another-project", "https://oauth-redirect-test.googleusercontent.com/a/another-project", relay + "user_bound_custom-mcp-1/../another-project", "https://antigravity.google/other",
     "https://oauth-redirect.googleusercontent.com.evil.example/r/user_bound_custom-mcp-1"])
     assert.ok((await register([other])).status >= 400, other);
   const registered = await register([redirectUri]);

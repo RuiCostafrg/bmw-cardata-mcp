@@ -53,8 +53,8 @@ reading is returned with its age and a warning.
 5. Every request checks the invite again, so removing one cuts off its tokens at
    once and leaves everyone else connected.
 
-Apps can only receive access at claude.ai, claude.com, chatgpt.com or on your own
-device. OAuth, PKCE, token storage and the binding of each step to your browser
+Apps can only receive access at claude.ai, claude.com, chatgpt.com, Google's
+addresses for Antigravity and custom Gemini apps, or on your own device. OAuth, PKCE, token storage and the binding of each step to your browser
 come from `@cloudflare/workers-oauth-provider`.
 
 An invite does not belong to a BMW account, so a person could pass it on. Remove it

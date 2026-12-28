@@ -18,6 +18,12 @@ await run(async () => {
   for (const bad of ["https://evil.example/callback", "https://claude.ai.evil.example/x", "http://claude.ai/x", "https://claude.ai:8443/x", "https://user@claude.ai/x", "javascript:alert(1)"])
     assert.ok((await register([bad])).status >= 400, bad);
   assert.ok((await register([redirectUri, "https://evil.example/x"])).status >= 400);
+  const relay = "https://oauth-redirect.googleusercontent.com/r/";
+  for (const known of ["https://antigravity.google/oauth-callback", "https://antigravity.google.com/oauth/callback", relay + "user_bound_custom-mcp-1a2b"])
+    assert.equal((await register([known])).status, 201, known);
+  for (const other of [relay + "another-project", relay + "user_bound_custom-mcp-1/../another-project", "https://antigravity.google/other",
+    "https://oauth-redirect.googleusercontent.com.evil.example/r/user_bound_custom-mcp-1"])
+    assert.ok((await register([other])).status >= 400, other);
   const registered = await register([redirectUri]);
   assert.equal(registered.status, 201);
   const clientId = (await registered.json()).client_id;

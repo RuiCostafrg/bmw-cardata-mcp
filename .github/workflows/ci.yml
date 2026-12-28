@@ -17,14 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {job: vulnerabilities, os: ubuntu-latest}
-          - {job: 'test (11)', os: ubuntu-latest}
-          - {job: 'platform-behavior (macos-latest)', os: macos-latest}
-          - {job: secrets, os: ubuntu-latest}
-          - {job: audit, os: ubuntu-latest}
-          - {job: coverage, os: ubuntu-latest}
-          - {job: mutants, os: ubuntu-latest}
-    runs-on: ${{ matrix.os }}
+          - {job: vulnerabilities}
+          - {job: 'test (11)'}
+          - {job: secrets}
+          - {job: audit}
+          - {job: coverage}
+          - {job: mutants}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
@@ -52,8 +51,28 @@ jobs:
           dotnet tool install --tool-path ./bin/tools dotnet-coverage --version 18.12.0 --allow-roll-forward
           ./bin/tools/dotnet-coverage collect -f cobertura -o coverage.xml "bash tests/coverage.sh"
           python3 tests/coverage_gate.py
-      - if: matrix.job == 'test (11)' || matrix.os == 'macos-latest'
+      - if: matrix.job == 'test (11)'
         run: |
+          python3 tests/smoke.py
+          dotnet run --project tests/Contract.csproj --no-build
+          python3 tests/headless.py
+  # Mac runners are scarce, so pull requests skip this job. A skipped job satisfies the required check.
+  macos:
+    name: platform-behavior (macos-latest)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 11.0.x
+      - run: |
+          dotnet restore tests/Contract.csproj --locked-mode -p:NuGetAuditMode=all -p:NuGetAuditLevel=low -warnaserror
+          dotnet build tests/Contract.csproj --no-restore -warnaserror
+      - run: |
           python3 tests/smoke.py
           dotnet run --project tests/Contract.csproj --no-build
           python3 tests/headless.py

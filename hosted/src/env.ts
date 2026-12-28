@@ -7,6 +7,10 @@ export interface Env {
   INVITES: string;
   /** Replaces BMW in local tests. Ignored unless it is a loopback address. */
   TEST_BMW_ORIGIN?: string;
+  /** Replaces BMW's live stream in local tests. Ignored unless it is `127.0.0.1:port`. */
+  TEST_MQTT?: string;
+  /** Milliseconds that the stream stays open after the last request. Used only together with TEST_MQTT. */
+  TEST_LEASE?: string;
   OAUTH_KV: KVNamespace;
   ACCOUNT: DurableObjectNamespace<Account>;
   /** Added to the environment by the OAuth library. */

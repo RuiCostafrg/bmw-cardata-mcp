@@ -1,8 +1,8 @@
 # Hosted server
 
 An MCP server on Cloudflare Workers for a small group of invited people. Each
-person signs in by approving the access at BMW and can read only their own cars. BMW access has been tested with a synthetic BMW service
-only, not with a real account. Live streaming is not included yet.
+person signs in by approving the access at BMW and can read only their own cars. Reading was
+tested with a real BMW account. Live updates were tested with a synthetic stream only.
 
 ## Who can see what
 
@@ -25,6 +25,20 @@ only, not with a real account. Live streaming is not included yet.
 
 BMW allows 50 requests a day. When they are used up, or BMW is down, the last saved
 reading is returned with its age and a warning.
+
+## Live updates
+
+- The first question opens BMW's stream for that person, and it closes 15 minutes after
+  their last question. Nothing is received while nobody uses the server.
+- New values replace older ones by the time the car reported them. While the stream has no
+  gap, BMW's normal API is asked at most once an hour. After a gap it is asked again.
+- The person needs CarData Stream turned on in the My BMW portal, with the wanted values
+  selected there. Without it everything else still works.
+- BMW allows one live connection per account. Another program that uses it blocks this one.
+- The server cannot open a login without its owner's request. If Cloudflare restarts it,
+  live updates return with the next question, and up to a minute of updates can be lost.
+- On 2026-12-28 a test on Cloudflare refused expired, self-signed, untrusted and wrong-host
+  certificates.
 
 ## How sign-in works
 

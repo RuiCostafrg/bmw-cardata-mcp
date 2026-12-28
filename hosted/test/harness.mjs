@@ -8,8 +8,10 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeBmw } from "./fake-bmw.mjs";
+import { createServer as createTcp } from "node:net";
+import { fakeMqtt } from "./fake-mqtt.mjs";
 
-const port = Number(process.env.TEST_PORT ?? 8791), inspector = port + 1000, bmwPort = port + 1;
+const port = Number(process.env.TEST_PORT ?? 8791), inspector = port + 1000, bmwPort = port + 1, mqttPort = port + 2;
 const origin = `http://localhost:${port}`;
 const redirectUri = "https://claude.ai/api/mcp/auth_callback";
 // People, their invites and their BMW accounts.
@@ -22,6 +24,11 @@ const people = {
   [friend]: { cars: ["WBAFRIEND00002222"], distance: "222222", model: "friend-model" },
 };
 const bmw = fakeBmw(people, [ownerClient, friendClient]);
+const mqtt = fakeMqtt(bmw.streamUser);
+const tcp = createTcp(socket => {
+  const connection = mqtt.accept(data => socket.write(data), () => socket.destroy());
+  socket.on("data", connection.data).on("close", connection.closed).on("error", () => {});
+});
 const state = mkdtempSync(join(tmpdir(), "hosted-"));
 const s256 = value => createHash("sha256").update(value).digest("base64url");
 const started = Date.now();
@@ -37,7 +44,7 @@ const fake = createServer(async (request, response) => {
 
 let worker;
 async function start(allowed) {
-  const vars = { PUBLIC_ORIGIN: origin, INVITES: allowed, TEST_BMW_ORIGIN: `http://127.0.0.1:${bmwPort}` };
+  const vars = { PUBLIC_ORIGIN: origin, INVITES: allowed, TEST_BMW_ORIGIN: `http://127.0.0.1:${bmwPort}`, TEST_MQTT: `127.0.0.1:${mqttPort}`, TEST_LEASE: process.env.TEST_LEASE ?? "0" };
   worker = spawn(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--ip", "127.0.0.1", "--port", String(port),
     "--inspector-port", String(inspector), "--persist-to", state, ...Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}:${v}`])],
     { detached: true, stdio: ["ignore", "pipe", "pipe"], 
@@ -124,15 +131,18 @@ async function tokenFor(clientId, id, fields) {
 async function run(test) {
   fake.listen(bmwPort, "127.0.0.1");
   await once(fake, "listening");
+  tcp.listen(mqttPort, "127.0.0.1");
+  await once(tcp, "listening");
   try {
     await test();
     console.log("passed", checks);
   } finally {
     if (worker) await stop();
     fake.close();
+    tcp.close();
     rmSync(state, { recursive: true });
   }
 }
 
-export { bmw, bmwDelay, bmwStep, browser, authorizeUrl, consent, exchange, friend, friendClient, friendCode, invites, mcp, ok, origin, owner, ownerClient, ownerCode, people, port, post,
+export { mqtt, pause, bmw, bmwDelay, bmwStep, browser, authorizeUrl, consent, exchange, friend, friendClient, friendCode, invites, mcp, ok, origin, owner, ownerClient, ownerCode, people, port, post,
   redirectUri, register, run, signIn, start, state, stop, tokenFor };

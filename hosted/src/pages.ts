@@ -46,7 +46,7 @@ ${details.redirectIsLoopback
 <li>Sign in to the My BMW website of your country as the main user of the car.</li>
 <li>Open your car and choose BMW CarData.</li>
 <li>Create a CarData client and copy its client ID.</li>
-<li>Turn on access to the CarData API for that client.</li>
+<li>Turn on access to the CarData API for that client. For live updates, also turn on CarData Stream.</li>
 </ol></details>
 <p>Next, you approve the access on BMW's own page. This server never asks for your BMW password.</p>
 <button name="decision" value="approve">Continue</button>

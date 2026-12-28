@@ -1,14 +1,16 @@
 // Synthetic BMW accounts, named by their account ID (gcid). Anyone may type any known client ID, as at BMW.
 import { createHash } from "node:crypto";
 
-export function fakeBmw(people, clients) {
-  const devices = new Map(), access = new Map(), refresh = new Map(), containers = new Map();
+export function fakeBmw(people, clients, clientsWithoutStream = []) {
+  const stream = "cardata:streaming:read";
+  const devices = new Map(), access = new Map(), refresh = new Map(), ids = new Map(), containers = new Map();
   const log = { logins: 0, requests: 0, renewals: 0, status: 0 };
   let next = 0;
-  const issue = (id, client) => {
-    const pair = { access_token: `bmw-access-${id}-${++next}`, refresh_token: `bmw-refresh-${id}-${next}`, expires_in: 3600, gcid: id };
+  const issue = (id, client, scope = stream) => {
+    const pair = { access_token: `bmw-access-${id}-${++next}`, refresh_token: `bmw-refresh-${id}-${next}`, expires_in: 3600, gcid: id, scope, id_token: `bmw-id-${id}-${next}` };
+    ids.set(pair.id_token, id);
     access.set(pair.access_token, id);
-    refresh.set(pair.refresh_token, { id, client });
+    refresh.set(pair.refresh_token, { id, client, scope });
     return pair;
   };
   /** Takes and returns plain values, so it works behind a server and in place of fetch. */
@@ -19,8 +21,9 @@ export function fakeBmw(people, clients) {
       log.logins++;
       if (!clients.includes(client)) return [400, { error: "invalid_client" }];
       if (url.pathname.endsWith("/device/code")) {
+        if (form.get("scope").includes(stream) && clientsWithoutStream.includes(client)) return [400, { error: "invalid_scope" }];
         const device = "device-" + ++next;
-        devices.set(device, { code: "ABCD-" + next, client, challenge: form.get("code_challenge") });
+        devices.set(device, { code: "ABCD-" + next, client, scope: form.get("scope"), challenge: form.get("code_challenge") });
         return [200, { device_code: device, user_code: "ABCD-" + next, verification_uri: "https://customer.bmwgroup.com/oneid/link", expires_in: 300, interval: 5 }];
       }
       if (form.get("grant_type") === "refresh_token") {
@@ -29,14 +32,14 @@ export function fakeBmw(people, clients) {
         if (saved?.client !== client) return [400, { error: "invalid_grant" }];
         refresh.delete(token);
         log.renewals++;
-        return [200, issue(saved.id, client)];
+        return [200, issue(saved.id, client, saved.scope)];
       }
       const device = devices.get(form.get("device_code"));
       if (device?.client !== client || createHash("sha256").update(form.get("code_verifier")).digest("base64url") !== device.challenge) return [400, { error: "access_denied" }];
       if (device.declined) return [400, { error: "access_denied" }];
       if (!device.id) return [400, { error: "authorization_pending" }];
       devices.delete(form.get("device_code"));
-      const pair = issue(device.id, client);
+      const pair = issue(device.id, client, device.scope);
       if (people[device.id].nameless) delete pair.gcid;
       return [200, pair];
     }
@@ -62,7 +65,7 @@ export function fakeBmw(people, clients) {
     return [200, { vin, model: person.model }];
   }
   const device = code => [...devices.values()].find(x => x.code === code);
-  return { answer, log, issue,
+  return { answer, log, issue, streamUser: password => ids.get(password),
     /** What a person does on the BMW page. */
     approve: (code, id) => { device(code).id = id; }, decline: code => { device(code).declined = true; },
     revoke: () => { access.clear(); refresh.clear(); }, expireAccess: () => access.clear() };

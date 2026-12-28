@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { api, Failure, renew, type Tokens } from "./bmw.ts";
 import type { Env } from "./env.ts";
 import { keyId, open, seal } from "./seal.ts";
+import { type Credentials, Stream } from "./stream.ts";
 
 export type Section = "vehicle" | "telemetry" | "tyres";
 export type Action = { do: "status" } | { do: "disconnect" } | { do: "read"; section: Section; car: number };
@@ -19,8 +20,15 @@ interface Login {
 interface Stored { sealed: Uint8Array; usedAt: number }
 type Save = (value: Login) => Promise<void>;
 
+interface Field { value: string | number | boolean; unit?: string; timestamp: string }
+type Fields = Record<string, Field>;
+/** The key stays in memory only while the stream is open. */
+interface Live { stream: Stream; key: string; slot: string; until: number }
+
 const minute = 60_000, day = 24 * 60 * minute;
 const dailyRequests = 50, freshFor = 10 * minute, keepUnused = 30 * day, maxLogins = 5;
+/** The stream stays open this long after the last request. While it is open, BMW is asked again only once an hour. */
+const leaseFor = 15 * minute, freshWhileLive = 60 * minute;
 const containerName = "CarData MCP hosted";
 /** No location, trips or charging history. */
 const fields = [
@@ -44,6 +52,10 @@ const list = (body: unknown, name: string): Record<string, unknown>[] => {
  */
 export class Account extends DurableObject<Env> {
   #last: Promise<unknown> = Promise.resolve();
+  #live: Live | undefined;
+  /** Newest streamed values for each car. Belongs to this person, so all their apps may see it. */
+  #updates = new Map<string, Fields>();
+  #unsaved = false;
 
   /** One call at a time, because BMW replaces the refresh token on every renewal. */
   #queue<T>(work: () => Promise<T>): Promise<T> {
@@ -83,6 +95,10 @@ export class Account extends DurableObject<Env> {
 
   async #run(key: string, slot: string, action: Action): Promise<string> {
     if (action.do === "disconnect") {
+      this.#live?.stream.stop();
+      this.#live = undefined;
+      this.#updates.clear();
+      this.#unsaved = false;
       const saved = await this.ctx.storage.list({ prefix: "login:" });
       if (saved.size) await this.ctx.storage.delete([...saved.keys()]);
       return "All your saved BMW logins and car data on this server are deleted, and all your apps are signed out. You can also remove the access in the My BMW portal.";
@@ -94,32 +110,120 @@ export class Account extends DurableObject<Env> {
     if (stored.usedAt < Date.now() - day) await save(login);
 
     await this.#updateCars(login, save);
+    await this.#listen(key, slot, login);
     if (action.do === "status") {
       const cars = login.cars.map((vin, i) => `${i + 1} (ends in ${vin.slice(-4)})`).join(", ");
-      return `Your BMW account is connected. Cars: ${cars || "none where you are the main user"}. BMW requests left today: ${dailyRequests - await this.#used()}.`;
+      return `Your BMW account is connected. Cars: ${cars || "none where you are the main user"}. BMW requests left today: ${dailyRequests - await this.#used()}. Live updates: ${this.#liveState(login)}.`;
     }
     return this.#read(login, save, action.section, action.car);
+  }
+
+  /** Opens the stream on a request and keeps it open a while. Nothing is received when nobody uses the server. */
+  async #listen(key: string, slot: string, login: Login): Promise<void> {
+    const until = Date.now() + (this.env.TEST_MQTT && Number(this.env.TEST_LEASE) || leaseFor);
+    if (this.#live && !this.#live.stream.stopped) {
+      this.#live.until = until;
+      return;
+    }
+    if (!login.tokens.stream || !login.cars.length) return;
+    const stream = new Stream(this.env, {
+      credentials: () => this.#queue(() => this.#credentials(key, slot)),
+      message: (vin, payload) => this.#receive(vin, payload),
+    }, this.#live?.stream.finished);
+    this.#live = { stream, key, slot, until };
+    await this.#schedule();
+  }
+
+  async #credentials(key: string, slot: string): Promise<Credentials | undefined> {
+    const stored = await this.ctx.storage.get<Stored>(slot);
+    if (!stored) return undefined;
+    const login = await open<Login>(key, this.ctx.id + "/" + slot, stored.sealed);
+    if (Date.now() >= login.tokens.expires) {
+      try {
+        login.tokens = await renew(this.env, login.clientId, login.tokens);
+      } catch (error) {
+        if (!(error instanceof Failure) || error.kind !== "ended") throw error;
+        await this.ctx.storage.delete(slot);
+        return undefined;
+      }
+      await this.#save(key, slot, login);
+    }
+    return login.tokens.stream && { ...login.tokens.stream, expires: login.tokens.expires, cars: login.cars };
+  }
+
+  #receive(vin: string, payload: Uint8Array): void {
+    let message: { vin?: unknown; data?: Record<string, Partial<Record<keyof Field, unknown>> | null> } | null;
+    try {
+      message = JSON.parse(new TextDecoder().decode(payload));
+    } catch { return; }
+    if (message?.vin !== vin || !message.data || typeof message.data !== "object") return;
+    const known = this.#updates.get(vin) ?? {};
+    for (const name of fields) {
+      const { value, unit, timestamp } = message.data[name] ?? {};
+      const time = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
+      if (!["string", "number", "boolean"].includes(typeof value) || String(value).length > 200) continue;
+      if (!(time <= Date.now() + minute) || time <= timeOf(known[name])) continue;
+      known[name] = { value: value as Field["value"], timestamp: new Date(time).toISOString(), ...(typeof unit === "string" && unit.length <= 20 && { unit }) };
+      this.#unsaved = true;
+    }
+    this.#updates.set(vin, known);
+  }
+
+  /** Keeps streamed values for later, encrypted like everything else. */
+  async #saveUpdates({ key, slot }: Live): Promise<void> {
+    if (!this.#unsaved) return;
+    this.#unsaved = false;
+    const stored = await this.ctx.storage.get<Stored>(slot);
+    if (!stored) return;
+    const login = await open<Login>(key, this.ctx.id + "/" + slot, stored.sealed);
+    for (const vin of login.cars) {
+      const reading = login.readings[vin + "/telemetry"];
+      if (reading) reading.data = this.#newest(vin, reading.data);
+    }
+    await this.#save(key, slot, login);
+  }
+
+  #newest(vin: string, data: unknown): Fields {
+    const result = { ...data as Fields };
+    for (const [name, update] of Object.entries(this.#updates.get(vin) ?? {})) if (timeOf(update) > timeOf(result[name])) result[name] = update;
+    return result;
+  }
+
+  #liveState(login: Login): string {
+    if (!login.tokens.stream) return "off. To get them, turn on CarData Stream in the My BMW portal and connect this server again in your app";
+    const stream = this.#live?.stream;
+    if (stream?.since !== undefined) return "on";
+    return stream?.refused ? "refused by BMW, which allows one live connection per account. Another app may be using it" : "connecting";
+  }
+
+  #schedule(): Promise<void> {
+    return this.ctx.storage.setAlarm(this.#live ? Math.min(this.#live.until, Date.now() + minute) : Date.now() + day);
   }
 
   async #read(login: Login, save: Save, section: Section, car: number): Promise<string> {
     const vin = login.cars[car - 1];
     if (!vin) throw new Failure(login.cars.length ? `Choose a car from 1 to ${login.cars.length}.` : "BMW lists no car where you are the main user.");
     const slot = vin + "/" + section, saved = login.readings[slot];
-    if (saved && saved.at > Date.now() - freshFor) return show(vin, car, saved);
+    const present = (reading: Reading, problem?: string) => section !== "telemetry" ? show(vin, car, reading, problem)
+      : show(vin, car, { ...reading, data: this.#newest(vin, reading.data) }, problem, this.#liveState(login));
+    // Without a gap in the stream since the last request, the saved reading and the updates are complete.
+    const since = section === "telemetry" ? this.#live?.stream.since : undefined;
+    const fresh = saved && since !== undefined && saved.at > since ? freshWhileLive : freshFor;
+    if (saved && saved.at > Date.now() - fresh) return present(saved);
     try {
       const body = section === "vehicle" ? await this.#request(login, save, `vehicles/${vin}/basicData`)
         : section === "tyres" ? await this.#request(login, save, `vehicles/${vin}/smartMaintenanceTyreDiagnosis`)
         : await this.#telemetry(login, save, vin);
       const reading = login.readings[slot] = { at: Date.now(), data: body };
       await save(login);
-      return show(vin, car, reading);
+      return present(reading);
     } catch (error) {
       if (!(error instanceof Failure)) throw error;
       if (error.kind === "refused" && saved) {
         delete login.readings[slot];
         await save(login);
       }
-      if (saved && (error.kind === "quota" || error.kind === "unavailable")) return show(vin, car, saved, error.message);
+      if (saved && (error.kind === "quota" || error.kind === "unavailable")) return present(saved, error.message);
       throw error;
     }
   }
@@ -165,7 +269,7 @@ export class Account extends DurableObject<Env> {
 
   async #request(login: Login, save: Save, path: string, create?: unknown): Promise<unknown> {
     const refresh = async () => {
-      login.tokens = await renew(this.env, login.clientId, login.tokens.refresh);
+      login.tokens = await renew(this.env, login.clientId, login.tokens);
       await save(login); // BMW has already cancelled the previous refresh token.
     };
     if (Date.now() >= login.tokens.expires) await refresh();
@@ -201,12 +305,27 @@ export class Account extends DurableObject<Env> {
     for (const [name] of others.slice(maxLogins - 1)) await this.ctx.storage.delete(name);
   }
 
+  /** Every minute while the stream is open, which also keeps this object running. Otherwise once a day. */
+  override alarm(): Promise<void> {
+    return this.#queue(async () => {
+      const live = this.#live;
+      if (live) {
+        const over = Date.now() >= live.until || live.stream.stopped;
+        if (over) live.stream.stop();
+        await this.#saveUpdates(live);
+        if (!over) return this.#schedule();
+        this.#live = undefined;
+      }
+      await this.#deleteUnused();
+    });
+  }
+
   /** Deletes logins that nobody has used for 30 days. */
-  override async alarm(): Promise<void> {
+  async #deleteUnused(): Promise<void> {
     const saved = await this.ctx.storage.list<Stored>({ prefix: "login:" });
     const old = [...saved].filter(([, x]) => x.usedAt < Date.now() - keepUnused).map(([name]) => name);
     if (old.length) await this.ctx.storage.delete(old);
-    if (old.length < saved.size) await this.ctx.storage.setAlarm(Date.now() + day);
+    if (old.length < saved.size) await this.#schedule();
   }
 }
 
@@ -221,11 +340,14 @@ function lastReport(data: unknown): number | undefined {
   return times.length ? Math.max(...times) : undefined;
 }
 
-function show(vin: string, car: number, reading: Reading, problem?: string): string {
+const timeOf = (field: Partial<Field> | undefined) => Date.parse(field?.timestamp ?? "") || 0;
+
+function show(vin: string, car: number, reading: Reading, problem?: string, liveUpdates?: string): string {
   const reported = lastReport(reading.data);
   return JSON.stringify({
     car, askedBmwMinutesAgo: Math.floor((Date.now() - reading.at) / minute),
     ...(reported && { carLastReportedUtc: new Date(reported).toISOString(), carLastReportedHoursAgo: Math.floor((Date.now() - reported) / (60 * minute)) }),
+    ...(liveUpdates && { liveUpdates }),
     ...(problem && { warning: "This is the last saved reading and may be outdated. " + problem }),
     data: reading.data,
   }).replaceAll(new RegExp(vin, "gi"), "[hidden]");

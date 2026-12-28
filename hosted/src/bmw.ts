@@ -9,13 +9,21 @@ export class Failure extends Error {
   }
 }
 
-export interface Tokens { access: string; refresh: string; expires: number }
+export interface Tokens {
+  access: string;
+  refresh: string;
+  expires: number;
+  /** Only when BMW granted live updates. */
+  stream?: { user: string; password: string };
+}
 export interface Pending { deviceCode: string; verifier: string; url: string; code: string; interval: number; nextPoll: number; expires: number }
 
 async function challenge(verifier: string): Promise<string> {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
   return btoa(String.fromCharCode(...new Uint8Array(hash))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
+
+const readScope = "authenticate_user openid cardata:api:read", streamScope = "cardata:streaming:read";
 
 function origins(env: Env): { login: string; api: string } {
   const test = env.TEST_BMW_ORIGIN;
@@ -46,19 +54,25 @@ async function form(env: Env, endpoint: string, fields: Record<string, string>):
   return body;
 }
 
-function tokens(body: Record<string, unknown>, previous = ""): Tokens {
-  const lifetime = Number(body.expires_in), refresh = body.refresh_token ?? previous;
+function tokens(body: Record<string, unknown>, previous?: Tokens): Tokens {
+  const lifetime = Number(body.expires_in), refresh = body.refresh_token ?? previous?.refresh;
   if (typeof body.access_token !== "string" || !body.access_token || typeof refresh !== "string" || !refresh || !(lifetime > 90))
     throw new Failure("BMW sent an incomplete sign-in answer. Try again.");
-  return { access: body.access_token, refresh, expires: Date.now() + (lifetime - 90) * 1000 };
+  const granted = typeof body.scope === "string" ? body.scope.split(" ").includes(streamScope) : !previous || !!previous.stream;
+  const user = body.gcid || previous?.stream?.user, password = body.id_token;
+  return { access: body.access_token, refresh, expires: Date.now() + (lifetime - 90) * 1000,
+    ...(granted && typeof user === "string" && typeof password === "string" && password && { stream: { user, password } }) };
 }
 
 export async function startLogin(env: Env, clientId: string): Promise<Pending> {
   const verifier = crypto.randomUUID() + crypto.randomUUID();
-  const body = await form(env, "device/code", {
-    client_id: clientId, response_type: "device_code", scope: "authenticate_user openid cardata:api:read",
-    code_challenge: await challenge(verifier), code_challenge_method: "S256",
+  const codeChallenge = await challenge(verifier);
+  const ask = (scope: string) => form(env, "device/code", {
+    client_id: clientId, response_type: "device_code", scope, code_challenge: codeChallenge, code_challenge_method: "S256",
   });
+  let body = await ask(`${readScope} ${streamScope}`);
+  // A client without the stream still works, only without live updates.
+  if (body.error) body = await ask(readScope);
   if (body.error) throw new Failure("BMW did not accept this client ID. Check it, and check that it is subscribed to the CarData API.");
   const url = URL.parse(String(body.verification_uri)), code = String(body.user_code);
   if (url?.protocol !== "https:" || url.port || url.username || url.password || !/\.(bmwgroup|bmw)\.com$/.test(url.hostname)
@@ -87,11 +101,11 @@ export async function finishLogin(env: Env, clientId: string, pending: Pending):
   return { person: await sha256("bmw:" + account), tokens: tokens(body) };
 }
 
-export async function renew(env: Env, clientId: string, refresh: string): Promise<Tokens> {
-  const body = await form(env, "token", { client_id: clientId, grant_type: "refresh_token", refresh_token: refresh });
+export async function renew(env: Env, clientId: string, previous: Tokens): Promise<Tokens> {
+  const body = await form(env, "token", { client_id: clientId, grant_type: "refresh_token", refresh_token: previous.refresh });
   if (body.error === "invalid_grant") throw new Failure("BMW has ended this connection. Connect this server again in your app.", "ended");
   if (body.error) throw new Failure("BMW did not renew the connection. Try again later.", "unavailable");
-  return tokens(body, refresh);
+  return tokens(body, previous);
 }
 
 export function api(env: Env, access: string, path: string, create?: unknown): Promise<Response> {

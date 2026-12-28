@@ -44,7 +44,7 @@ await run(async () => {
 
   const files = readdirSync(state, { recursive: true, withFileTypes: true }).filter(x => x.isFile()).map(x => readFileSync(join(x.parentPath, x.name)));
   assert.ok(files.some(x => x.includes("login:")), "found no stored logins to inspect");
-  for (const secret of ["WBAOWNER", "WBAFRIEND", "bmw-access-", "bmw-refresh-", "owner-model", "222222", owner, friend, ownerClient, friendClient, ownerCode, friendCode])
+  for (const secret of ["WBAOWNER", "WBAFRIEND", "bmw-access-", "bmw-refresh-", "bmw-id-", "owner-model", "222222", owner, friend, ownerClient, friendClient, ownerCode, friendCode])
     assert.ok(!files.some(x => x.includes(secret) || x.includes(Buffer.from(secret, "utf16le"))), "stored in plain text: " + secret);
   ok("the server's storage shows no car, reading, BMW login, account ID or invite");
 

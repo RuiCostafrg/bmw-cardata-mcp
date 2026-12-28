@@ -75,7 +75,7 @@ function setup() {
   assert.equal(first.data[latitude].value, "48.1");
   assert.doesNotMatch(first.text, /unlisted|WBA0/);
   assert.deepEqual(bmw.log.requested, readFileSync(new URL("../../descriptors.txt", import.meta.url), "utf8").trim().split("\n"));
-  assert.equal(first.valuesBmwDoesNotHaveForThisCar, bmw.log.requested.length - 3);
+  assert.equal(first.valuesBmwDoesNotHaveForThisCar, bmw.log.requested.length - 5);
   const all = JSON.parse((await account.call(key, { do: "read", section: "telemetry", car: 1, listEmpty: true })).text);
   assert.ok(all.valuesBmwDoesNotHaveForThisCar.includes("vehicle.drivetrain.fuelSystem.level"));
   assert.equal(all.valuesBmwDoesNotHaveForThisCar.includes(latitude), false);

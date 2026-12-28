@@ -62,6 +62,8 @@ export function fakeBmw(people, clients, clientsWithoutStream = []) {
     if (section === "telematicData") return [200, { telematicData: {
       "vehicle.vehicle.travelledDistance": { value: person.distance, unit: "km", timestamp: "2026-12-25T08:00:00Z" },
       "vehicle.drivetrain.totalRemainingRange": { value: "500", unit: "km", timestamp: "2026-12-28T09:00:00Z" },
+      "vehicle.electricalSystem.battery.serviceDemand.recharge": { value: "0", unit: null, timestamp: "2026-12-28T09:00:00Z" },
+      "vehicle.electricalSystem.battery.serviceDemand.replace": { value: "200", unit: null, timestamp: "2026-12-28T09:00:00Z" },
       "vehicle.drivetrain.fuelSystem.level": { value: null, unit: "%", timestamp: null },
       "vehicle.cabin.infotainment.navigation.currentLocation.latitude": { value: "48.1", timestamp: "2026-12-25T08:00:00Z" },
       "vehicle.unknown": { value: "unlisted", timestamp: "2026-12-25T08:00:00Z" } } }];

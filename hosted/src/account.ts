@@ -326,10 +326,13 @@ export class Account extends DurableObject<Env> {
 const today = () => new Date().toISOString().slice(0, 10);
 const quotaReached = () => new Failure("The 50 BMW requests of today are used up. They reset at midnight UTC.", "quota");
 
-/** When the car itself last sent something. BMW calculates the total range on request, so its time says nothing about the car. */
+/** BMW calculates these on request, so their time says nothing about the car. */
+const calculated = ["vehicle.drivetrain.totalRemainingRange", "vehicle.electricalSystem.battery.serviceDemand.recharge", "vehicle.electricalSystem.battery.serviceDemand.replace"];
+
+/** When the car itself last sent something. */
 function lastReport(data: unknown): number | undefined {
   const times = Object.entries((data ?? {}) as Record<string, { timestamp?: unknown } | null>)
-    .filter(([name]) => name.startsWith("vehicle.") && name !== "vehicle.drivetrain.totalRemainingRange")
+    .filter(([name]) => name.startsWith("vehicle.") && !calculated.includes(name))
     .map(([, value]) => Date.parse(String(value?.timestamp))).filter(Number.isFinite);
   return times.length ? Math.max(...times) : undefined;
 }

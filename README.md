@@ -92,7 +92,8 @@ App menus can change. If a step looks different, search the settings for â€œMCPâ
 
 ### Your data and leaving
 
-Each person can read only their own cars. The stored BMW data is encrypted, and the
+Each person can read only their own cars. Connected apps can read everything BMW shares
+about the car, **including its location and navigation destination**. The stored BMW data is encrypted, and the
 server keeps no usable key, so the owner cannot open it. A dishonest owner could still
 publish changed code. If you do not want to rely on that trust, use the local version or
 [run your own server](hosted/README.md#deploy). To leave, ask your app to disconnect

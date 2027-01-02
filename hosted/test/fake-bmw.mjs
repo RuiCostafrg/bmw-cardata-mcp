@@ -50,18 +50,23 @@ export function fakeBmw(people, clients, clientsWithoutStream = []) {
     const path = url.pathname.replace("/customers/", ""), [, vin, section] = /^vehicles\/(\w{17})\/(\w+)$/.exec(path) ?? [];
     if (path === "vehicles/mappings") return [200, [...person.cars.map(x => ({ vin: x, mappingType: "PRIMARY" })), { vin: "WBASECONDARY00000", mappingType: "SECONDARY" }]];
     if (path === "containers" && method === "POST") {
-      const made = { containerId: "BOX" + id.slice(0, 8), name: JSON.parse(body).name, state: "ACTIVE" };
-      containers.set(id, [made]);
+      const { name, technicalDescriptors } = JSON.parse(body);
+      const made = { containerId: "BOX" + id.slice(0, 8), name, state: "ACTIVE" };
+      log.requested = technicalDescriptors;
+      containers.set(id, [...containers.get(id) ?? [], made]);
       return [201, made];
     }
-    if (path === "containers") return [200, { containers: containers.get(id) ?? [] }];
+    if (path === "containers") return [200, { containers: containers.get(id) ?? [{ containerId: "OLDLIST", name: "CarData MCP hosted", state: "ACTIVE" }] }];
     if (!person.cars.includes(vin)) return [403, {}];
-    if (section === "telematicData" && url.searchParams.get("containerId") !== containers.get(id)?.[0].containerId) return [404, {}];
+    if (section === "telematicData" && url.searchParams.get("containerId") !== containers.get(id)?.at(-1).containerId) return [404, {}];
     if (section === "telematicData") return [200, { telematicData: {
       "vehicle.vehicle.travelledDistance": { value: person.distance, unit: "km", timestamp: "2026-12-25T08:00:00Z" },
       "vehicle.drivetrain.totalRemainingRange": { value: "500", unit: "km", timestamp: "2026-12-28T09:00:00Z" },
+      "vehicle.electricalSystem.battery.serviceDemand.recharge": { value: "0", unit: null, timestamp: "2026-12-28T09:00:00Z" },
+      "vehicle.electricalSystem.battery.serviceDemand.replace": { value: "200", unit: null, timestamp: "2026-12-28T09:00:00Z" },
       "vehicle.drivetrain.fuelSystem.level": { value: null, unit: "%", timestamp: null },
-      "vehicle.cabin.infotainment.navigation.currentLocation.latitude": { value: "secret-place" } } }];
+      "vehicle.cabin.infotainment.navigation.currentLocation.latitude": { value: "48.1", timestamp: "2026-12-25T08:00:00Z" },
+      "vehicle.unknown": { value: "unlisted", timestamp: "2026-12-25T08:00:00Z" } } }];
     return [200, { vin, model: person.model }];
   }
   const device = code => [...devices.values()].find(x => x.code === code);

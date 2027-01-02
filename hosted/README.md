@@ -21,7 +21,8 @@ tested with a real BMW account. Live updates were tested with a synthetic stream
   means approving at BMW again.
 - `disconnect_bmw` deletes the data of all your apps and signs them out. Logins that are unused for 30
   days are deleted, also those of people whose invite was removed.
-- Location, trips and charging history are never requested.
+- The server asks BMW for every value in [descriptors.txt](../descriptors.txt), including the
+  location and navigation destination. The sign-in page says so. BMW only returns what it has for that car.
 
 BMW allows 50 requests a day. When they are used up, or BMW is down, the last saved
 reading is returned with its age and a warning.
